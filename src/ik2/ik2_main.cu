@@ -3776,7 +3776,8 @@ void kvx_guard(int rows) {
 // process, DXGI's, says nothing here: the engine is ~700 MiB past it when fast and when slow alike.)
 // Two signs, before each request and every 32 tokens: NVML's count of what the GPU has free (nvidia-smi's), which sits
 // near 200 MiB while more is asked than there is; and this process's memory in host memory (the GPU Process Memory
-// counter's Non Local Usage) past what it was once the first request ended - device buffers Windows put there.  Under
+// counter's Non Local Usage) past what it was before the cache was made - device buffers Windows put there, the
+// cache's own among them when it overflowed the GPU at load.  Under
 // IK2_FOLLOW_FREE_MIB - kFollowSlack free (400 - 100 by default) the cache gives back the chunks that bring the GPU to
 // IK2_FOLLOW_FREE_MIB free; with buffers put in host memory, to that and the buffers' size and kFollowRoom more, then
 // waits: Windows brings them back when it next moves them (within a minute or so on that laptop).  With kFollowGrow
@@ -3797,7 +3798,7 @@ constexpr int64_t kFollowSlack = (int64_t) 100 << 20, kFollowGrow = (int64_t) 38
 constexpr int64_t kFollowMoved = (int64_t) 32 << 20, kFollowRoom = (int64_t) 256 << 20;
 constexpr double kFollowWait = 60.0;
 double g_follow_shrunk_at = -1e30;
-int64_t g_follow_host_ref = -1;   // this process's non-local memory once the first request ended (-1: not yet)
+int64_t g_follow_host_ref = -1;   // this process's non-local memory before the cache was made (-1: not known)
 uint64_t g_follow_given = 0, g_follow_taken = 0;
 int g_follow_shrinks = 0, g_follow_grows = 0;
 
@@ -4049,12 +4050,6 @@ std::string vision_lend_cmd(bool lend) {
     if (g_vis_given > kFollowSlack) return "ERR the image encoder's memory is not free yet";
     g_vis_given = 0;   // (the rest: the follower takes it before a request, as any free memory)
     return "VRECLAIMED";
-}
-
-// After a request: the first one's end sets what this process has in host memory when nothing was put there.
-void vram_follow_settled() {
-    uint64_t n = 0;
-    if (g_follow && g_follow_host_ref < 0 && g_host_placed.bytes(n)) g_follow_host_ref = (int64_t) n;
 }
 
 void vram_follow(bool may_grow) {
@@ -7754,7 +7749,10 @@ int main(int argc, char** argv) {
                 budget = b;
             }
         }
-        uint64_t n_ = 0;   // (this process's memory in host memory before the cache: the pinned experts)
+        // (this process's memory in host memory before the cache: the pinned experts.  The reference stays this
+        //  load-time count, not one taken after a request: a cache that overflowed the GPU at load has its last chunks
+        //  in host memory from the start, and only a count from before it sees them)
+        uint64_t n_ = 0;
         if (g_host_placed.bytes(n_)) g_follow_host_ref = (int64_t) n_;
     }
     EC.tp = g_tp ? d : -1;
@@ -9558,7 +9556,6 @@ int main(int argc, char** argv) {
                              (unsigned long long) sctl.steps, (unsigned long long) sctl.accepted,
                              (unsigned long long) sctl.drafted, (unsigned long long) sctl.plain);
             vram_log("done");
-            vram_follow_settled();
             if (serve_maya)
                 std::printf("DONE %d %zu %.1f %.1f %s %d %d %d\n", n_out, ids.size(), (t1 - t0) * 1e3,
                             (now() - t1) * 1e3, std::strcmp(reason, "cancelled") == 0 ? "cancel" : reason,
