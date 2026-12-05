@@ -1,11 +1,18 @@
-# The prebuilt Windows zip of mantissa-ik2 (Inkling 2 Mini): mantissa-ik2.exe for sm_80 / 86 / 89 / 120 (A100, RTX 30, RTX 40
-# and L4, RTX 50; PTX for 120 so newer cards can JIT it), the cuBLAS DLLs it loads, a Python of its own with the server,
-# START-MANTISSA-IK2.bat, as a zip and as a per-user installer (Inno Setup) - a tester needs only the NVIDIA driver (580 or newer: CUDA 13), no CUDA toolkit or Visual
-# Studio.  packaging/windows/ has the scripts.
+# Windows releases, built on GitHub's Windows runners with NVIDIA's redistributable CUDA (no toolkit installer):
 #
-# A tag v* builds it and makes a DRAFT release with the zip: a maintainer reads it and presses Publish.  "Run workflow"
-# with release_tag does the same without pushing a tag first (the tag is made at the commit when the draft is published).  A pull request
-# that changes the packaging, or "Run workflow" by hand, builds the same zip as an Actions artifact only.
+# * Mantissa for Windows - Mantissa-Setup.exe (and the same folder as Mantissa-Windows-portable.zip): the app a new
+#   user installs with one double-click.  Qwen4-35B-A3B's engine (mantissa.exe) and the image encoder
+#   (mantissa-vision.exe) compiled for the RTX 20 / 30 / 40 / 50 series (sm_75 / 80 / 86 / 89 / 120, PTX for newer
+#   cards), with a Python of its own and the setup, the server and the web page: the Start menu's "Mantissa" checks the
+#   PC, finds or downloads the model (after asking) and opens the page.  packaging/windows/package_app.py, mantissa.iss.
+# * mantissa-ik2 (Inkling 2 Mini): mantissa-ik2.exe for sm_80 / 86 / 89 / 120 with its starter, as a zip and a
+#   per-user installer (package.py, mantissa-ik2.iss).
+# A tester needs only the NVIDIA driver (580 or newer: CUDA 13), no CUDA toolkit, Visual Studio or Python.
+#
+# A tag v* builds them and makes a DRAFT release with Mantissa-Setup.exe alone (the portable zip and Inkling's files
+# stay the run's artifacts): a maintainer reads it and presses Publish.  "Run workflow" with
+# release_tag does the same without pushing a tag first (the tag is made at the commit when the draft is published).  A
+# pull request that changes the packaging, or "Run workflow" by hand, builds the same files as Actions artifacts only.
 name: windows-release
 
 on:
@@ -21,7 +28,7 @@ on:
         description: "CUDA release (developer.download.nvidia.com/compute/cuda/redist/redistrib_<version>.json)"
         default: "13.5.0"
       release_tag:
-        description: "A tag (e.g. v1.1.70-win1): also make a DRAFT release with that tag at this commit; empty: the artifact only"
+        description: "A tag (e.g. v1.2.0): also make a DRAFT release with that tag at this commit; empty: the artifacts only"
         default: ""
 
 permissions:
@@ -32,9 +39,15 @@ env:
   # the release's tag: a pushed tag v*, or "Run workflow" with release_tag (the tag is made when the draft is published)
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag || '' }}
   CUDA_ARCHS: "80-real;86-real;89-real;120"
+  # Mantissa for Windows: from Turing (RTX 20) on, as CUDA 13 builds; PTX of sm_120 for cards newer than these
+  APP_ARCHS: "75-real;80-real;86-real;89-real;120"
+  APP_ARCH_LIST: "75,80,86,89,120"
+  APP_PTX: "120"
+  # llama.cpp at setup.py's LLAMA_CPP_COMMIT: ggml for the engine, mtmd for the image encoder, gguf-py for the setup
+  LLAMA_CPP_COMMIT: "3cf03257f219afbe7334045ff7c6a06ac68c627d"
 
 jobs:
-  build:
+  ik2:
     runs-on: windows-2025
     timeout-minutes: 180
     steps:
@@ -116,32 +129,265 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  # ------------------------------------------------------------------ Mantissa for Windows
+  # Qwen4-35B-A3B's engine: STRATA_PORTABLE (ggml's CPU backend for any AVX2 CPU, the AVX-512 kernels chosen at run
+  # time, the MSVC runtime linked in) for every GPU in APP_ARCHS
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      # (the same sources, CUDA and GPUs as a run before: its program, not another hour of compiling)
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build/mantissa.exe
+          key: app-engine-${{ env.CUDA_VERSION }}-${{ env.APP_ARCHS }}-${{ env.LLAMA_CPP_COMMIT }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'src/**', 'include/**', 'third_party/ggml/**') }}
+      - uses: actions/checkout@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ env.LLAMA_CPP_COMMIT }}
+          path: third_party/llama.cpp
+      - uses: actions/setup-python@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: The CUDA toolkit's parts (NVIDIA's redistributable archives, no installer)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python packaging/windows/fetch_cuda.py --version "$env:CUDA_VERSION" --dest "$env:RUNNER_TEMP\cuda"
+      - name: Ninja
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python -m pip install --quiet ninja
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          arch: x64
+      - name: Configure
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $cuda = "$env:RUNNER_TEMP\cuda"
+          $env:CUDA_PATH = $cuda
+          $env:PATH = "$cuda\bin;$cuda\bin\x64;$env:PATH"
+          $nvcc = (Get-ChildItem -Recurse "$cuda\bin" -Filter nvcc.exe | Select-Object -First 1).FullName
+          & $nvcc --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_PORTABLE=ON `
+            "-DCMAKE_CUDA_COMPILER=$nvcc" "-DCUDAToolkit_ROOT=$cuda" "-DCMAKE_CUDA_ARCHITECTURES=$env:APP_ARCHS" `
+            -DSTRATA_NATIVE_EXPERTS=ON "-DSTRATA_GGML_DIR=$PWD\third_party\llama.cpp" -DSTRATA_BUILD_TESTS=OFF
+      - name: Build mantissa.exe
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $cuda = "$env:RUNNER_TEMP\cuda"
+          $env:CUDA_PATH = $cuda
+          $env:PATH = "$cuda\bin;$cuda\bin\x64;$env:PATH"
+          cmake --build build -j 4 --target mantissa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-engine
+          path: build/mantissa.exe
+          retention-days: 3
+
+  # the image encoder: llama.cpp's mtmd with ggml-cuda (tools/vision), as mantissa.py compiles it, for the same GPUs
+  vision:
+    runs-on: windows-2025
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      # (the same sources, CUDA and GPUs as a run before: its program, not another hour of compiling)
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build-vision/bin/mantissa-vision.exe
+          key: app-vision-${{ env.CUDA_VERSION }}-${{ env.APP_ARCHS }}-${{ env.LLAMA_CPP_COMMIT }}-${{ hashFiles('tools/vision/**') }}
+      - uses: actions/checkout@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ env.LLAMA_CPP_COMMIT }}
+          path: third_party/llama.cpp
+      - uses: actions/setup-python@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: The CUDA toolkit's parts (NVIDIA's redistributable archives, no installer)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python packaging/windows/fetch_cuda.py --version "$env:CUDA_VERSION" --dest "$env:RUNNER_TEMP\cuda"
+      - name: Ninja
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python -m pip install --quiet ninja
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          arch: x64
+      - name: Build mantissa-vision.exe
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $cuda = "$env:RUNNER_TEMP\cuda"
+          $env:CUDA_PATH = $cuda
+          $env:PATH = "$cuda\bin;$cuda\bin\x64;$env:PATH"
+          $nvcc = (Get-ChildItem -Recurse "$cuda\bin" -Filter nvcc.exe | Select-Object -First 1).FullName
+          python tools/vision/mtmd_patch.py third_party/llama.cpp
+          if ($LASTEXITCODE -ne 0) { throw "mtmd_patch.py failed" }
+          cmake -S tools/vision -B build-vision -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DLLAMA_DIR=$PWD\third_party\llama.cpp" -DSTRATA_VISION_CUDA=ON -DSTRATA_PORTABLE=ON `
+            "-DCMAKE_CUDA_ARCHITECTURES=$env:APP_ARCHS" "-DCMAKE_CUDA_COMPILER=$nvcc" "-DCUDAToolkit_ROOT=$cuda"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          cmake --build build-vision -j 4 --target mantissa-vision
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-vision
+          path: build-vision/bin/mantissa-vision.exe
+          retention-days: 3
+
+  # the folder, the portable zip and Mantissa-Setup.exe, then what a new user's PC does with them - on a runner
+  # without a GPU: the programs load their DLLs, the bundled Python runs the setup up to its GPU check, the installer
+  # installs, makes the Start menu's entries and uninstalls
+  app:
+    needs: [engine, vision]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ env.LLAMA_CPP_COMMIT }}
+          path: third_party/llama.cpp
+          sparse-checkout: |
+            gguf-py
+            LICENSE
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The CUDA libraries (cuBLAS, the runtime)
+        run: python packaging/windows/fetch_cuda.py --version "$env:CUDA_VERSION" --dest "$env:RUNNER_TEMP\cuda" --components "cuda_cudart,libcublas"
+      - uses: actions/download-artifact@v4
+        with:
+          path: compiled
+      - name: The release's name
+        id: name
+        run: |
+          if ("$env:RELEASE_TAG" -ne "") { $v = "$env:RELEASE_TAG" } else { $v = "dev-$("${{ github.sha }}".Substring(0, 7))" }
+          $num = ($v -replace '^v', '') -replace '[^0-9.].*$', ''
+          if ($num -notmatch '^\d+(\.\d+){1,3}$') { $num = "0.0.0" }
+          # (the dashboard's update check compares the tag with VERSION: a release must say its own version)
+          $file = (Get-Content VERSION -Raw).Trim()
+          if ("$env:RELEASE_TAG" -ne "" -and $num -ne $file) { throw "the tag $v is not VERSION ($file): bump VERSION first" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "number=$num" >> $env:GITHUB_OUTPUT
+      - name: Package Mantissa for Windows
+        run: |
+          python -m pip install --quiet pillow
+          python packaging/windows/package_app.py --engine compiled/app-engine/mantissa.exe `
+            --vision compiled/app-vision/mantissa-vision.exe --cuda "$env:RUNNER_TEMP\cuda" --llama third_party/llama.cpp `
+            --archs "$env:APP_ARCH_LIST" --ptx "$env:APP_PTX" --version "${{ steps.name.outputs.version }}" --out dist
+          if ($LASTEXITCODE -ne 0) { throw "package_app.py failed" }
+      - name: Smoke test the folder
+        run: |
+          $d = "dist\Mantissa"
+          $env:PATH = "$PWD\$d\build;$env:PATH"   # (as START-MANTISSA.bat sets it)
+          $out = & "$d\build\mantissa.exe" --help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "mantissa.exe did not start (exit $($LASTEXITCODE): a missing DLL?) $out" }
+          $out = & "$d\build-vision\bin\mantissa-vision.exe" 2>&1 | Out-String
+          if ($out -notmatch "usage: mantissa-vision") { throw "mantissa-vision.exe did not start (exit $($LASTEXITCODE): a missing DLL?) $out" }
+          & "$d\python\python.exe" "$d\mantissa.py" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "mantissa.py --help failed with the bundled Python" }
+          & "$d\python\python.exe" "$d\serve\server.py" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "serve/server.py --help failed with the bundled Python" }
+          & "$d\python\python.exe" "$d\mantissa_app.py" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "mantissa_app.py --help failed" }
+          $root = (Resolve-Path $d).Path
+          & "$d\python\python.exe" -c "import sys; sys.path[:0] = [r'$root', r'$root\tools', r'$root\third_party\llama.cpp\gguf-py']; import mantissa, gguf, textual, numpy, jinja2, regex, yaml, PIL, psutil, jsonschema, requests, tqdm; m = mantissa.prebuilt(); assert m.get('prebuilt'), m; print('prebuilt', m['prebuilt'], m['archs'])"
+          if ($LASTEXITCODE -ne 0) { throw "the bundled Python is missing a package, or the engine is not seen as prebuilt" }
+          # the setup itself, up to the GPU check (no GPU here): it must not ask for a CUDA toolkit or a compiler
+          $out = & "$d\python\python.exe" "$d\mantissa.py" --check --plain 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch "no NVIDIA GPU found") { throw "mantissa.py --check did not reach the GPU check" }
+          exit 0
+      - name: Mantissa-Setup.exe (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Q "/DAppVersion=${{ steps.name.outputs.number }}" "/DSourceDir=$PWD\dist\Mantissa" "/DOutputDir=$PWD\dist" packaging\windows\mantissa.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $exe = "dist\Mantissa-Setup.exe"
+          $h = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$h  Mantissa-Setup.exe" | Out-File -Encoding ascii "$exe.sha256"
+          Write-Host "${exe}: $([math]::Round((Get-Item $exe).Length / 1MB)) MiB, sha256 $h"
+      - name: Smoke test the installer
+        run: |
+          $dir = "$env:RUNNER_TEMP\Mantissa"
+          $setup = Start-Process "dist\Mantissa-Setup.exe" -Wait -PassThru `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir"
+          if ($setup.ExitCode -ne 0) { throw "the installer exited with $($setup.ExitCode)" }
+          foreach ($f in "START-MANTISSA.bat", "build\mantissa.exe", "build-vision\bin\mantissa-vision.exe", "python\python.exe", "mantissa.ico") {
+            if (-not (Test-Path "$dir\$f")) { throw "not installed: $f" }
+          }
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Mantissa\Mantissa.lnk"
+          if (-not (Test-Path $lnk)) { throw "no Start menu entry ($lnk)" }
+          & "$dir\python\python.exe" "$dir\mantissa_app.py" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "the installed Mantissa does not start" }
+          # the in-app update, as after the dashboard's Update: the starter runs the downloaded installer silently, with
+          # no window, once it has ended, then starts Mantissa again
+          $upd = "$env:RUNNER_TEMP\upd"
+          New-Item -ItemType Directory -Force $upd | Out-Null
+          Copy-Item "dist\Mantissa-Setup.exe" "$upd\Mantissa-Setup-test.exe"
+          @{installer = "$upd\Mantissa-Setup-test.exe"; tag = "test"} | ConvertTo-Json | Set-Content -Encoding utf8 "$dir\.mantissa-update.json"
+          & "$dir\python\python.exe" -c "import sys; sys.path.insert(0, r'$dir'); import mantissa_app as A; sys.exit(0 if A.install_update() else 1)"
+          if ($LASTEXITCODE -ne 0) { throw "the starter did not start the update's installer" }
+          for ($i = 0; $i -lt 180 -and -not (Test-Path "$upd\Mantissa-Setup-test.log.exit"); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path "$upd\Mantissa-Setup-test.log.exit")) { throw "the update's installer did not run" }
+          $code = (Get-Content "$upd\Mantissa-Setup-test.log.exit" | Select-Object -First 1).Trim()
+          if ($code -ne "0") { Get-Content "$upd\Mantissa-Setup-test.log" | Select-Object -Last 30; throw "the update's installer exited with $code" }
+          Write-Host "in-app update: installed silently ($i s)"
+          Start-Sleep -Seconds 5
+          Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$dir\", 'OrdinalIgnoreCase') } | Stop-Process -Force
+          $un = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          if ($un.ExitCode -ne 0) { throw "the uninstaller exited with $($un.ExitCode)" }
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\build\mantissa.exe") { throw "the uninstaller left the engine behind" }
+          Write-Host "installer: ok"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mantissa-Windows-${{ steps.name.outputs.version }}
+          path: |
+            dist/Mantissa-Setup.exe
+            dist/Mantissa-Setup.exe.sha256
+            dist/Mantissa-Windows-portable.zip
+            dist/Mantissa-Windows-portable.zip.sha256
+          retention-days: 14
+          compression-level: 0
+
   release:
     if: github.ref_type == 'tag' || github.event.inputs.release_tag != ''
-    needs: build
+    needs: [app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      # (the release holds Mantissa-Setup.exe alone; the portable zip and Inkling's files stay this run's artifacts)
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: Mantissa-Windows-*
           merge-multiple: true
-      - name: Draft release with the zip
+      - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
           cat > notes.md <<EOF
-          Prebuilt **Windows x64** build of \`mantissa-ik2\` (Inkling 2 Mini): no CUDA toolkit, Visual Studio or Python to install.
+          **Mantissa for Windows: download \`Mantissa-Setup.exe\`, double-click it, then start Mantissa from the Start menu.** Nothing else to install: no CUDA toolkit, Visual Studio or Python.
 
-          **You need:** an NVIDIA RTX 30 / 40 / 50 series GPU (or A100 / L4) with 4 GB of VRAM or more (8 GB for ~35-40 tok/s; tested on an RTX 5070 Laptop 8 GB), NVIDIA driver **580 or newer**, 24 GB of RAM or more (32 GB comfortable) on cards under 24 GB, since the experts that don't fit in VRAM stay in RAM, and ~20 GB of disk for the model.
+          **You need:** an NVIDIA RTX 20, 30, 40 or 50 series GPU with 8 GB of VRAM or more, the NVIDIA driver **580 or newer**, 32 GB of RAM and about 40 GB free on an SSD.
 
-          1. Download and run \`mantissa-ik2-windows-x64-${RELEASE_TAG}-setup.exe\` (per-user, no admin), or download the \`.zip\` and extract it to a folder.
-          2. Start **Inkling 2 Mini** from the Start menu (or double-click \`START-MANTISSA-IK2.bat\` in the zip's folder). The first start checks the PC and asks before downloading the model (17.6 GB from Hugging Face).
-          3. Talk to \`http://127.0.0.1:18000/v1\` with any OpenAI or Anthropic client, model \`inkling-2-mini\`.
+          1. Run \`Mantissa-Setup.exe\` (it installs for your user only, no admin). Windows may say it protected your PC, because the installer is not signed yet: click **More info**, then **Run anyway**.
+          2. Start **Mantissa** from the Start menu. The first time it checks the PC, asks how long the conversations may be, finds Qwen4-35B-A3B if it's already on the PC or downloads it from Hugging Face after showing the size and asking, and builds its index.
+          3. The chat opens in your browser at \`http://127.0.0.1:8080/\` when the model is ready. Other programs can use \`http://127.0.0.1:8080/v1\` (OpenAI) or \`/v1/messages\` (Anthropic).
 
-          \`START-MANTISSA-IK2.bat --model D:\\path\\Inkling-2-Mini-UD-Q4_K_XL.gguf\` uses a copy you already have; \`--help\` lists the options. Built with CUDA ${CUDA_VERSION} for sm_80, 86, 89 and 120 by the [windows-release workflow](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+          Built with CUDA ${CUDA_VERSION} for sm_75, 80, 86, 89 and 120 by the [windows-release workflow](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
           EOF
-          gh release create "$RELEASE_TAG" dist/*.exe dist/*.zip dist/*.sha256 --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --draft --title "mantissa-ik2 $RELEASE_TAG for Windows" --notes-file notes.md
+          gh release create "$RELEASE_TAG" dist/Mantissa-Setup.exe dist/Mantissa-Setup.exe.sha256 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --title "Mantissa $RELEASE_TAG for Windows" --notes-file notes.md

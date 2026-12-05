@@ -340,10 +340,30 @@ export async function loadUpdate(force = false) {
   emit();
   return S.update;
 }
+import {changeToast, dismissToast} from "./state.js";   // (the update's note in the corner, and its progress)
+
+// a new version out: a note in the bottom right corner when the page opens, until it is closed - with Update where
+// Mantissa can update itself (the Windows app: it downloads and installs the new installer by itself)
+let announced = false;
+export function announceUpdate(u = S.update) {
+  if (announced || !u || !u.newer || !u.latest || S.updateWatch || (u.state && u.state.state === "updating")) return;
+  announced = true;
+  const v = u.latest.version, url = u.latest.url;
+  const text = !u.can_update ? (u.latest.summary || "See what's new on GitHub.") :
+    u.app ? "Mantissa downloads it and installs it by itself. Your models, settings and chats stay." :
+    "Mantissa updates itself from here. The model is not downloaded again.";
+  const action = u.can_update ? {label: "Update", run: startUpdate} :
+    url ? {label: "What's new", run: () => window.open(url, "_blank", "noopener")} : null;
+  toast("info", `Mantissa v${v} is available`, text, 0, action);
+}
 export async function startUpdate() {
   const v = S.update && S.update.latest && S.update.latest.version;
   if (!v) return;
-  const ok = await confirmDialog(`Update Mantissa to v${v}?`,
+  const ok = await confirmDialog(`Update Mantissa to v${v}?`, S.update.app ?
+    "<p>Mantissa downloads the new version while you keep chatting, then closes, installs it and opens again by itself " +
+    "(a minute or two, nothing to click). <b>The model is not downloaded again</b>, and your settings and the chats in " +
+    "this browser stay.</p><p>This page reloads when Mantissa is back. Apps using the API are asked to try again " +
+    "meanwhile.</p>" :
     "<p>Only Mantissa's code is updated: <b>the model is not downloaded again</b>, and its files, your settings and the " +
     "chats in this browser stay.</p><p>Mantissa finishes the answer it is writing, downloads the new code (git), compiles " +
     "only the engine files that changed (usually a few minutes; the terminal shows the progress) and loads the model " +
@@ -363,8 +383,11 @@ export async function watchUpdate(to) {
   if (S.updateWatch) return;
   S.updateWatch = {to, down: false};
   emit();
+  // the Windows app: its download's progress, then the install, in a note in the corner (appProgress)
+  const app = S.update && S.update.app;
+  const note = app ? toast("info", `Updating to v${to}`, "Starting the download…", 0) : null;
   for (;;) {
-    await new Promise((ok) => setTimeout(ok, 3000));
+    await new Promise((ok) => setTimeout(ok, app ? 1500 : 3000));
     let h = null;
     try {
       const r = await fetch("health", {cache: "no-store"});
@@ -372,7 +395,12 @@ export async function watchUpdate(to) {
     } catch (e) { h = null; }
     if (!h) {                                      // stopped: compiling, or loading the model
       if (!S.updateWatch.down) { S.updateWatch.down = true; emit(); }
+      if (note) changeToast(note, {text: "Installing. Mantissa opens again by itself, and this page reloads."});
       continue;
+    }
+    if (note && h.version !== to && h.status === "updating") {
+      const u = await loadUpdate();
+      changeToast(note, {text: appProgress(u && u.state)});
     }
     if (h.version === to) {
       toast("success", `Updated to v${to}`, "Reloading the page…", 4000);
@@ -380,6 +408,7 @@ export async function watchUpdate(to) {
       return;
     }
     if (h.status === "updating") continue;
+    if (note) dismissToast(note);
     const restarted = S.updateWatch.down;
     S.updateWatch = null;
     await loadUpdate();
@@ -387,6 +416,14 @@ export async function watchUpdate(to) {
     else toast("warn", "Mantissa started again on the same version", "The update's files did not arrive; the terminal shows why.", 9000);
     return;
   }
+}
+
+function appProgress(st) {
+  if (!st || st.phase === "installing") return "Downloaded. Mantissa closes, installs it and opens again by itself.";
+  if (st.phase !== "downloading") return "Starting the download…";
+  const mb = (n) => `${Math.round(n / 1048576)} MB`;
+  return st.total ? `Downloading: ${Math.floor(100 * st.got / st.total)}% (${mb(st.got)} of ${mb(st.total)}). You can keep chatting.`
+                  : `Downloading: ${mb(st.got)}. You can keep chatting.`;
 }
 
 // ------------------------------------------------------------------ the troubleshooting report (GET /api/report)

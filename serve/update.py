@@ -4,13 +4,15 @@ The check asks GitHub for the latest release of the repository this folder was c
 Rccrd12/mantissa) - only when the dashboard asks, at most every six hours (MANTISSA_UPDATE_CHECK=0 turns it off).
 Updating fast-forwards the git checkout to that release's tag, then the server ends with UPDATE_EXIT: mantissa.sh /
 START-MANTISSA.bat (mantissa.py) start Mantissa again, which compiles what changed in the engine and loads the model.  A folder
-that can't do that (no git, local changes, a server started some other way) gets the reason and the steps by hand."""
+that can't do that (no git, local changes, a server started some other way) gets the reason and the steps by hand.
+Mantissa for Windows (is_app) updates from the release's Mantissa-Setup.exe instead: _update_app."""
 import json
 import os
 import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -56,6 +58,31 @@ def summary(notes: str) -> str:
         if ln and not ln.startswith("#"):
             return re.sub(r"[*_`]", "", ln)[:300]
     return ""
+
+
+APP_UPDATE = ".mantissa-update.json"   # the Windows app: the installer downloaded, for mantissa_app.py to run
+INSTALLER = "Mantissa-Setup.exe"            # (the release's asset, packaging/windows/mantissa.iss)
+
+
+def is_app(root=ROOT) -> bool:
+    """Mantissa for Windows (Mantissa-Setup.exe): its engine came compiled, build/MANTISSA-BUILD.json says "prebuilt"."""
+    try:
+        return bool(json.loads((Path(root) / "build" / "MANTISSA-BUILD.json").read_text(encoding="utf-8")).get("prebuilt"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def on_windows() -> bool:
+    return os.name == "nt"
+
+
+def archive_steps(root=ROOT) -> str:
+    """How a folder that is not a git checkout gets a new release: Mantissa for Windows from the release's installer,
+    over this install; else a new folder."""
+    if is_app(root):
+        return ("close Mantissa, then download Mantissa-Setup.exe from the release and run it: it updates this "
+                "install, and your models and settings stay")
+    return "download the new release from GitHub into a new folder"
 
 
 class Updater:
@@ -111,6 +138,8 @@ class Updater:
         """Why this install can't update itself from the page (None: it can)."""
         if not os.environ.get(SUPERVISED):
             return "this server was not started by ./setup.sh or START-MANTISSA.bat, which start it again after an update"
+        if is_app(self.root):                           # (Mantissa for Windows: from the release's installer)
+            return None if on_windows() else "the installer runs on Windows only"
         if not (self.root / ".git").exists():
             return "this folder is not a git checkout (it was downloaded as an archive)"
         try:
@@ -131,7 +160,7 @@ class Updater:
                 "checked": self.checked or None, "error": self.error, "can_update": newer and why is None,
                 "blocker": why, "state": state,
                 "by_hand": ("git pull, then start Mantissa again (./setup.sh or START-MANTISSA.bat)" if (self.root / ".git").exists()
-                            else "download the new release from GitHub into a new folder")}
+                            else archive_steps(self.root)), "app": is_app(self.root)}
 
     def busy(self) -> bool:
         return bool(self.state) and self.state.get("state") == "updating"
@@ -148,7 +177,8 @@ class Updater:
             if self.busy():
                 raise ValueError("an update is already running")
             self.state = {"state": "updating", "to": self.latest["version"], "started": time.time(), "error": None}
-            self.thread = threading.Thread(target=self._update, args=(svc, self.latest["tag"]), daemon=True)
+            self.thread = threading.Thread(target=self._update_app if is_app(self.root) else self._update,
+                                           args=(svc, self.latest["tag"]), daemon=True)
             self.thread.start()
             return dict(self.state)
 
@@ -174,3 +204,79 @@ class Updater:
                   "compiles what changed in the engine, then loads the model) ...", flush=True)
             svc.close_for_restart()
             os._exit(UPDATE_EXIT)
+
+    # ---------------------------------------------------------------- Mantissa for Windows: from the installer
+    def _update_app(self, svc, tag: str):
+        """The release's Mantissa-Setup.exe downloaded while Mantissa keeps answering (the state says how far), checked
+        against its .sha256, then noted in APP_UPDATE: the server ends with UPDATE_EXIT, and mantissa_app.py - the
+        window Mantissa runs in - runs the installer silently once Mantissa has ended, and starts the new version (no
+        installer window, no admin: it installs for this user)."""
+        repo = self.latest.get("repo") or REPO
+        url = f"https://github.com/{repo}/releases/download/{tag}/{INSTALLER}"
+        dest = download_dir() / f"Mantissa-Setup-{tag}.exe"
+        print(f"[mantissa] downloading the update {tag} ({url}) ...", flush=True)
+        try:
+            want = fetch_text(url + ".sha256").split()[0].lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", want):
+                raise RuntimeError(f"{INSTALLER}.sha256 of {tag} is not a sha256")
+            got = download(url, dest, lambda done, total: self.state.update(phase="downloading", got=done, total=total))
+            if got != want:
+                dest.unlink(missing_ok=True)
+                raise RuntimeError(f"the downloaded {INSTALLER} does not match its sha256: try again")
+        except urllib.error.HTTPError as e:
+            self._fail(f"{tag} has no {INSTALLER} to download (GitHub answered {e.code})" if e.code == 404 else
+                       f"the download failed: GitHub answered {e.code}")
+            return
+        except (OSError, ValueError, RuntimeError) as e:
+            self._fail(f"the download failed: {getattr(e, 'reason', None) or e}")
+            return
+        self.state.update(phase="installing")
+        (self.root / APP_UPDATE).write_text(json.dumps({"installer": str(dest), "tag": tag, "root": str(self.root),
+                                                        "time": time.time()}), encoding="utf-8")
+        with svc.fifo:                                  # the request in flight finishes first
+            print(f"[mantissa] {tag} downloaded: Mantissa closes, installs it and starts again ...", flush=True)
+            svc.close_for_restart()
+            os._exit(UPDATE_EXIT)
+
+    def _fail(self, err: str):
+        print(f"[mantissa] the update did not happen: {err}", flush=True)
+        self.state.update(state="failed", error=err, ended=time.time())
+
+
+def download_dir() -> Path:
+    """Where the app's update is downloaded: the user's temporary folder (Mantissa-update), not the install folder."""
+    import tempfile
+    d = Path(os.environ.get("MANTISSA_UPDATE_DIR") or Path(tempfile.gettempdir()) / "Mantissa-update")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def fetch_text(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "mantissa-updater"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read(4096).decode("utf-8", "replace")
+
+
+def download(url: str, dest: Path, progress=None) -> str:
+    """url into dest (through dest.part, so a cut download is never taken for a whole one); its sha256."""
+    import hashlib
+    part = dest.with_name(dest.name + ".part")
+    h = hashlib.sha256()
+    req = urllib.request.Request(url, headers={"User-Agent": "mantissa-updater"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+            h.update(b)
+            done += len(b)
+            if progress:
+                progress(done, total)
+    if total and done != total:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"the download was cut short ({done} of {total} bytes)")
+    os.replace(part, dest)
+    return h.hexdigest()

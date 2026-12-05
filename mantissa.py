@@ -58,6 +58,7 @@ ME = "START-MANTISSA.bat" if WIN else "./mantissa.sh"      # how this is started
 UPDATE_EXIT = 75                                   # the server's exit after the dashboard updated Mantissa (serve/update.py)
 RESTART_EXIT = 76                                  # ... after it saved a new port: start again on the saved one
 SWITCH_FILE = ".mantissa-switch.json"                  # ... or the Models page's note: the config to start (serve/models.py)
+APP_UPDATE = ".mantissa-update.json"                   # ... Mantissa for Windows: the installer to run (serve/update.py)
 ROOT = S.ROOT
 BUILD = ROOT / "build"
 EXE = BUILD / ("mantissa.exe" if WIN else "mantissa")
@@ -137,6 +138,26 @@ def configs() -> list:
     """The installed models' configs, the most recently used first - not the dashboard's settings the server keeps
     beside each (<config>.shared-settings.json), which a restart took for a config of the CUDA backend."""
     return sorted(N.config_files(ROOT), key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def prebuilt() -> dict:
+    """The engine that came compiled with Mantissa for Windows (Mantissa-Setup.exe, packaging/windows/package_app.py):
+    build/MANTISSA-BUILD.json says "prebuilt" (the release), "archs" (the GPUs compiled for, e.g. [75, 86, 120]), "ptx"
+    (newer GPUs run that one's PTX), "driver_min".  Nothing is compiled then, and no CUDA toolkit, compiler or CMake is
+    needed; its CUDA libraries sit beside it (lib_dirs).  {} in a source checkout."""
+    meta = read_json(STAMP)
+    if not meta.get("prebuilt") or not EXE.exists():
+        return {}
+    return {**meta, "lib_dirs": [str(BUILD)], "nvcc": None, "host_compiler": None}
+
+
+def prebuilt_runs(cc: int, meta: dict) -> bool:
+    """Whether the prebuilt engine runs on a GPU of compute capability `cc` (75 = sm_75): compiled for it or for an
+    older GPU of the same generation (sm_86's code runs on an 8.9 card), or newer than its PTX's (the driver compiles
+    that for the card)."""
+    if any(int(x) // 10 == cc // 10 and int(x) <= cc for x in meta.get("archs") or []):
+        return True
+    return bool(meta.get("ptx")) and cc >= int(meta["ptx"])
 
 
 def zfs_arc_gb(path: str = "/proc/spl/kstat/zfs/arcstats") -> float:
@@ -323,7 +344,8 @@ def choose_gpus(a, found, min_cc: int = MIN_CC, family: str = "") -> list:
     if not usable:
         fail("none of the GPUs can run this model",
              f"it needs an NVIDIA GPU of compute capability {min_cc / 10:.1f} or newer (" +
-             ("V100 and newer)" if min_cc < 80 else "RTX 30 / A100 and newer)"))
+             ("V100 and newer)" if min_cc < 75 else "RTX 20 / T4 and newer)" if min_cc < 80 else
+              "RTX 30 / A100 and newer)"))
     best = sorted(usable, key=lambda g: (-round(g["vram_gb"]), g["index"]))
     # A card with under a quarter of the biggest one's VRAM (a 2 GB display card beside 32 GB ones) still gets whole
     # layers of the split and runs out of memory at the pack; the automatic pick leaves it out (--gpus still takes it).
@@ -367,6 +389,9 @@ def check_pc(a) -> dict:
     if not (WIN or sys.platform.startswith("linux")):
         fail("it runs on Linux and Windows", "the engine needs an NVIDIA GPU and CUDA")
     min_cc = MIN_CC
+    pre = prebuilt()                                   # (Mantissa for Windows: the engine came compiled)
+    if pre:
+        min_cc = max(MIN_CC, min(int(x) for x in pre.get("archs") or [MIN_CC]))
     if S.is_wsl():
         warn("this is WSL2, which is not supported: WSL2's driver pins only about 1 GB of RAM for the GPU, and the "
              "engine's RAM tier pins tens of GB. Use a native Linux install.")
@@ -389,11 +414,22 @@ def check_pc(a) -> dict:
             "rest to the RAM tier and the SSD, so the free RAM at the start is what the pool can take")
     problems = []                                      # (what is wrong, how to fix it): all of them at once
 
-    nvcc, nv = find_nvcc(archs, a.nvcc)
+    nvcc, nv = (None, None) if pre else find_nvcc(archs, a.nvcc)
+    vcvars = None
     lo, hi = nvcc_range(archs)
     want = f"CUDA {lo[0]}.{lo[1]} or newer" + (
         f" but older than {hi[0]}.0 (CUDA 13 dropped Volta and Pascal)" if hi else "")
-    if nvcc is None:
+    if pre:
+        # nothing to compile: no CUDA toolkit, C++ compiler or CMake - the GPUs must be ones it was compiled for
+        cant = [g for g in chosen if not prebuilt_runs(int(g["arch"]), pre)]
+        if cant:
+            problems.append((", ".join(gpu_label(g) for g in cant) + " is not one of the GPUs this prebuilt engine was "
+                             "compiled for (" + ", ".join(f"sm_{x}" for x in pre.get("archs") or []) + ")",
+                             "set Mantissa up from its source instead (it compiles the engine for this GPU): "
+                             "https://github.com/Rccrd12/mantissa#quick-start"))
+        else:
+            ok(f"engine: prebuilt ({pre['prebuilt']}, CUDA {pre.get('cuda', '13')}), nothing to compile")
+    elif nvcc is None:
         problems.append((f"the CUDA toolkit (nvcc) is not installed; these GPUs need {want}", toolkit_hint(archs)))
     elif nv is None:
         problems.append((f"{nvcc} does not say its version (nvcc --version)", "pass the toolkit's nvcc with --nvcc"))
@@ -405,7 +441,7 @@ def check_pc(a) -> dict:
         ok(f"CUDA toolkit {nv[0]}.{nv[1]}: {nvcc}")
 
     drv = min(S.driver_major(g) for g in chosen)
-    need_drv = 580 if nv and nv >= (13, 0) else 525
+    need_drv = int(pre.get("driver_min") or 580) if pre else 580 if nv and nv >= (13, 0) else 525
     if drv < need_drv:
         problems.append((f"the NVIDIA driver {chosen[0]['driver']} is too old: {need_drv} or newer is needed",
                          ("" if WIN else "Ubuntu: sudo ubuntu-drivers install, then restart; or ") +
@@ -413,7 +449,9 @@ def check_pc(a) -> dict:
     else:
         ok(f"NVIDIA driver {chosen[0]['driver']}")
 
-    if WIN:
+    if pre:
+        pass
+    elif WIN:
         vcvars = S.find_vcvars(nvcc=nvcc)
         if vcvars is None:
             problems.append(("the C++ compiler (Visual Studio Build Tools, 'Desktop development with C++') is "
@@ -434,9 +472,11 @@ def check_pc(a) -> dict:
     else:
         ok("C++ compiler: " + (S.out(["g++", "--version"]).splitlines() or ["g++"])[0])
 
-    sc = pick_cmake() or shutil.which("cmake")
+    sc = None if pre else pick_cmake() or shutil.which("cmake")
     scv = tool_version(sc) if sc else (0, 0)
-    if scv >= (3, 24):
+    if pre:
+        pass
+    elif scv >= (3, 24):
         ok(f"CMake {scv[0]}.{scv[1]}")
     else:
         ok((f"CMake {scv[0]}.{scv[1]} is older than 3.24" if sc else "no CMake on PATH") +
@@ -528,11 +568,15 @@ def config_family(cfg: dict) -> str:
 def tools_step(a, packages=PY_PACKAGES) -> Path:
     """The Python packages (into .venv) and llama.cpp's source at the pinned commit - listed, and asked, first."""
     step(3, "Python packages and llama.cpp's source")
+    pre = prebuilt()
+    if pre:   # (Mantissa for Windows: its Python came with the packages, and nothing is compiled - no CMake or Ninja)
+        packages = [p for p in packages if p not in ("cmake", "ninja")]
     stamp = Path(sys.prefix) / ".strata-pip.json"          # S.pip_install's record of what it installed
     have = read_json(stamp) if stamp.exists() else []
     need = [p for p in packages if p not in (have if isinstance(have, list) else [])]
     llama = Path(a.llama_dir).expanduser().resolve() if a.llama_dir else ROOT / "third_party" / "llama.cpp"
-    llama_ok = (llama / "ggml" / "CMakeLists.txt").exists() and (llama / "gguf-py").is_dir()
+    # (the prebuilt engine needs only gguf-py, for the pack builder: it came with it)
+    llama_ok = (llama / "gguf-py").is_dir() and (bool(pre) or (llama / "ggml" / "CMakeLists.txt").exists())
     if a.llama_dir and not llama_ok:
         fail(f"{llama} is not a llama.cpp checkout (its ggml/ and gguf-py/ folders are missing)")
     downloads = []
@@ -761,6 +805,10 @@ def toolchain_for(archs, nvcc_given: str | None, hc_given: str | None) -> tuple:
 
 def build_step(a, pc, llama: Path, target: str = "mantissa") -> dict:
     step(4, "the engine")
+    pre = prebuilt()
+    if pre and target == "mantissa":                   # (Mantissa for Windows: check_pc saw it runs on these GPUs)
+        ok(f"engine: prebuilt for " + ", ".join(f"sm_{x}" for x in pre.get("archs") or []) + f": {EXE}")
+        return pre
     src = S.source_hash(S.ENGINE_SOURCES)              # src/, include/, third_party/ggml, CMakeLists.txt
     meta = read_json(STAMP)
     exe = exe_for_target(target)
@@ -779,7 +827,7 @@ def refresh_engine(cfg: dict) -> None:
     """At a start: the engine's source changed since it was compiled (a git pull) - compile what changed."""
     meta = read_json(STAMP)
     exe = Path(cfg["exe"]).resolve()
-    if not meta or exe != EXE.resolve():
+    if not meta or exe != EXE.resolve() or meta.get("prebuilt"):   # (prebuilt: a new release installs a new one)
         return
     src = S.source_hash(S.ENGINE_SOURCES)
     if meta.get("src") == src and "mantissa" in (meta.get("targets") or ["mantissa"]):
@@ -1404,7 +1452,8 @@ def server_command(cfg_path: Path, a) -> tuple:
         cmd += ["--api-key", a.api_key]
     if a.gpus or a.gpu is not None:                    # this start only, on these cards
         cmd += ["--gpu", str(a.gpus or a.gpu)]
-    if WIN or sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+    if (WIN or sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) \
+            and os.environ.get("MANTISSA_OPEN") != "0":  # (0: after the app's update - its page reloads by itself)
         cmd.append("--open")                           # a desktop: the browser opens when the model is ready
     here = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     ctx = args[args.index("--max-context") + 1] if "--max-context" in args[:-1] else None
@@ -1528,6 +1577,11 @@ def after_server(rc: int, a) -> int:
     question)."""
     if rc not in (UPDATE_EXIT, RESTART_EXIT):
         return rc
+    if rc == UPDATE_EXIT and (ROOT / APP_UPDATE).exists() and prebuilt():
+        # (Mantissa for Windows: the dashboard downloaded the new installer - mantissa_app.py runs it once this ends)
+        say()
+        say("  Updated from the dashboard: Mantissa closes, installs the new version and opens again ...")
+        return UPDATE_EXIT
     again = [sys.executable, str(HERE / "mantissa.py"), "--yes"]
     # (a new port from the dashboard: not this start's --port - the config's, which it saved, applies)
     port = None if rc == RESTART_EXIT else a.port
@@ -2175,6 +2229,11 @@ def vision_encoder_ready(a, pc: dict, meta: dict, llama: Path) -> bool:
     """build-vision's mantissa-vision for this PC's GPUs, compiled when it is not there or its source changed."""
     src = S.source_hash(("tools/vision",))
     vmeta = read_json(VSTAMP)
+    if vmeta.get("prebuilt") and VEXE.exists():        # (Mantissa for Windows: it came compiled with the engine)
+        return True
+    if prebuilt():
+        warn(f"this Mantissa came without the vision encoder ({VEXE}): the model reads text only")
+        return False
     if VEXE.exists() and not a.rebuild and vmeta.get("src") == src \
             and set(meta.get("archs") or pc.get("archs") or []) <= set(vmeta.get("archs", [])):
         return True

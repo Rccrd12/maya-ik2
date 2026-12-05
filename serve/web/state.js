@@ -58,9 +58,12 @@ export function toast(kind, title, text = "", ms = 3500, action = null) {
   const t = {id: ++toastId, kind, title, text, action};
   S.toasts = [...S.toasts, t].slice(-4);
   emit();
-  setTimeout(() => dismissToast(t.id), ms);
+  if (ms > 0) setTimeout(() => dismissToast(t.id), ms);   // (0: until it is closed)
+  return t.id;
 }
 export function dismissToast(id) { S.toasts = S.toasts.filter((t) => t.id !== id); emit(); }
+// a toast still shown, changed (a download's progress)
+export function changeToast(id, fields) { S.toasts = S.toasts.map((t) => (t.id === id ? {...t, ...fields} : t)); emit(); }
 export async function copyText(text, quiet = false) {
   await writeClipboard(text);
   if (!quiet) toast("success", "Copied to clipboard", "", 1800);

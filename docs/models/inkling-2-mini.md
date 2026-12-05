@@ -133,17 +133,6 @@ The L4 is a 72 W server card with 300 GB/s of memory bandwidth, and a Colab VM h
 
 ## Quick start
 
-### Download and run (Windows)
-
-The [latest release](https://github.com/Rccrd12/mantissa/releases/latest) has the engine prebuilt, nothing to compile:
-
-* `mantissa-ik2-windows-x64-<version>-setup.exe`: an installer for your user only, with an "Inkling 2 Mini" entry in the Start menu.
-* `mantissa-ik2-windows-x64-<version>.zip`: extract it anywhere and double-click `START-MANTISSA-IK2.bat`.
-
-Each comes with a `.sha256` to check the download. You need an NVIDIA RTX 30, 40 or 50 (or an A100 / L4) with 4 GB of VRAM or more (8 GB for the speeds above), driver 580 or newer, and 24 GB of RAM in all on cards under 24 GB. The first start asks before downloading the 17.6 GB GGUF; if you already have it, pass `--model <path>`. Then the server answers on `http://127.0.0.1:18000/v1` as model `inkling-2-mini`: see the `curl` example below.
-
-**Numbers from your card.** Everything above comes from two machines, so a run on any other NVIDIA card helps, 12 and 16 GB ones most of all. Start "Inkling 2 Mini - speed test" from the Start menu (or `START-MANTISSA-IK2.bat --bench` from the zip): it runs the fixed 5,500-token test at a 131K context and writes `bench-result.txt`. Paste that into a [Speed report](https://github.com/Rccrd12/mantissa/issues/new?template=speed_report.yml), good numbers or bad. On Linux the same test is in [section 4 of the bench notes](../../bench/inkling2-mini/README.md#4-your-own-machine).
-
 ### Build from source (Linux and Windows)
 
 You need an NVIDIA GPU with compute capability 8.0 or newer (RTX 30, 40 and 50 series, A100, L4, H100; not Turing or older, so no T4), CUDA 12.8+ (13.x works), CMake 3.21+, Ninja, Python 3.10+, and about 16 GB of free system RAM on cards that can't hold the experts. Linux and Windows (MSVC) both work.
@@ -185,6 +174,8 @@ curl -s http://127.0.0.1:18000/v1/chat/completions -H 'Content-Type: application
 ```
 
 The server streams, and handles tool calls, reasoning effort and (with the image encoder built, see the [guide](../INKLING2-MINI.md#2-build-the-image-encoder-optional)) images. Without `"reasoning_effort": "none"` the model thinks first, and the thinking counts against `max_tokens`.
+
+**Numbers from your card.** Everything above comes from two machines, so a run on any other NVIDIA card helps, 12 and 16 GB ones most of all. The fixed 5,500-token test at a 131K context is in [section 4 of the bench notes](../../bench/inkling2-mini/README.md#4-your-own-machine): paste its result into a [Speed report](https://github.com/Rccrd12/mantissa/issues/new?template=speed_report.yml), good numbers or bad.
 
 ### Tips for 8 GB cards
 

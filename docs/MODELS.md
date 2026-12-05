@@ -43,8 +43,7 @@ as they are. Both the original `inkling2` layout and the `inkling2_loop` layout 
 | unsloth's UD-Q4_K_XL | 17.6 GB | NVIDIA from Ampere (`sm_80`) on, Linux and Windows; 24 GB of VRAM for every expert, or 8 GB and up with the experts in RAM |
 
 The engine picks its settings at load (`IK2_AUTO`), so a model file and a context size are all it needs. The guide,
-with the speeds measured on 8 to 24 GB: [INKLING2-MINI.md](INKLING2-MINI.md). The Windows download in the
-[releases](https://github.com/Rccrd12/mantissa/releases/latest) runs it with no build.
+with the speeds measured on 8 to 24 GB: [INKLING2-MINI.md](INKLING2-MINI.md).
 
 - **Thinking levels:** none, low, medium, high and xhigh.
 

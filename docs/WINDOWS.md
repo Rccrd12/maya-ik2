@@ -2,6 +2,32 @@
 
 Back to the [README](../README.md).
 
+## The app: Mantissa-Setup.exe
+
+The quickest way: **[Mantissa-Setup.exe](https://github.com/Rccrd12/mantissa/releases/latest/download/Mantissa-Setup.exe)** from the latest release. It installs Mantissa for your user (into
+`%LOCALAPPDATA%\Programs\Mantissa`, no admin) with Qwen4-35B-A3B's engine and the image encoder already compiled for
+the RTX 20, 30, 40 and 50 series, and a Python of its own: no CUDA toolkit, Visual Studio, Python or Git to install.
+It needs the NVIDIA driver 580 or newer, 8 GB of VRAM or more and 32 GB of RAM.
+
+* **Mantissa** in the Start menu runs the same setup and dashboard as `START-MANTISSA.bat` from the source, minus the
+  build: the first start checks the PC, asks for the context length, finds the model on the PC or downloads it after
+  asking, builds its index, then opens the page in the browser. Later starts load the model straight away. Starting
+  it while it's already running just opens the page.
+* **Mantissa - set up again** asks the setup's questions again; **check this PC** and **speed test** are the
+  `--check` and `--bench` of the source.
+* The models go into `Mantissa-data\models` beside the install folder (pick another drive on the installer's folder
+  page). A newer `Mantissa-Setup.exe` installs over the old one and keeps them, and the configs; uninstalling asks
+  before deleting them.
+* **Updates happen in the app.** When a new version is out, a note in the page's bottom right corner says so;
+  **Update** downloads it while you keep chatting, then Mantissa closes, installs it silently (no installer
+  window, no admin) and opens again by itself, and the page reloads.
+* The installer isn't code-signed yet: SmartScreen may show "Windows protected your PC" (**More info**, then
+  **Run anyway**).
+
+How it's built: `.github/workflows/windows-release.yml` and [packaging/windows](../packaging/windows/README.md).
+
+## From the source
+
 The same installer sets Mantissa up natively on Windows 10/11 (64-bit), and the engine and the image encoder
 compile there with Visual Studio 2022 and CUDA 12.8 (CUDA 13 works for RTX 20 and newer). Qwen4-35B-A3B and
 Inkling 2 Mini are run every day on Windows 11 with an 8 GB RTX 5070 Laptop. Tell us how it runs on yours.

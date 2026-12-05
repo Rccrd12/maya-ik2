@@ -127,6 +127,13 @@ class Updating(unittest.TestCase):
         shutil.rmtree(self.clone / ".git", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
         self.assertIn("not a git checkout", self.u.info()["blocker"])
         self.assertIn("download", self.u.info()["by_hand"])
+        self.assertIn("new folder", self.u.info()["by_hand"])
+
+    def test_the_windows_app_updates_from_its_installer(self):
+        shutil.rmtree(self.clone / ".git", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+        (self.clone / "build").mkdir(exist_ok=True)
+        (self.clone / "build" / "MANTISSA-BUILD.json").write_text('{"prebuilt": "v1.0.1", "archs": [86]}')
+        self.assertIn("Mantissa-Setup.exe", self.u.info()["by_hand"])
 
     def test_a_diverged_folder_fails_and_keeps_serving(self):
         sh(self.clone, "commit", "--allow-empty", "-m", "a commit of my own")
@@ -140,3 +147,89 @@ class Updating(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsApp(unittest.TestCase):
+    """Mantissa for Windows (build/MANTISSA-BUILD.json says "prebuilt"): the update is the release's
+    Mantissa-Setup.exe, downloaded and checked here, then left for mantissa_app.py to install - no git."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "Mantissa"
+        (self.root / "build").mkdir(parents=True)
+        (self.root / "build" / "MANTISSA-BUILD.json").write_text('{"prebuilt": "v1.0.0", "archs": [86]}')
+        self.u = U.Updater("1.0.0", root=self.root)
+        self.u.latest = {"version": "1.0.1", "tag": "v1.0.1", "repo": "Rccrd12/mantissa"}
+        env = mock.patch.dict(os.environ, {U.SUPERVISED: "1", "MANTISSA_UPDATE_DIR": str(self.tmp / "dl")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.svc = mock.Mock()
+        self.svc.fifo = threading.Lock()
+
+    def run_update(self, payload: bytes, sha: str):
+        def download(url, dest, progress=None):
+            progress(len(payload) // 2, len(payload))
+            dest.write_bytes(payload)
+            import hashlib
+            return hashlib.sha256(payload).hexdigest()
+        exits = []
+        with mock.patch.object(U, "fetch_text", return_value=f"{sha}  Mantissa-Setup.exe\n") as ft, \
+                mock.patch.object(U, "download", side_effect=download), \
+                mock.patch.object(U.os, "_exit", side_effect=exits.append), \
+                mock.patch.object(U, "on_windows", return_value=True):
+            self.assertTrue(self.u.info()["can_update"])
+            self.u.start(self.svc)
+            self.u.thread.join(10)
+        return ft, exits
+
+    def test_it_can_update_itself_on_windows_only(self):
+        info = self.u.info()
+        self.assertTrue(info["app"])
+        with mock.patch.object(U, "on_windows", return_value=True):
+            self.assertIsNone(self.u.blocker())
+        with mock.patch.object(U, "on_windows", return_value=False):
+            self.assertIn("Windows", self.u.blocker())
+
+    def test_the_installer_is_downloaded_checked_and_left_for_the_app(self):
+        import hashlib
+        payload = b"MZ installer"
+        ft, exits = self.run_update(payload, hashlib.sha256(payload).hexdigest())
+        ft.assert_called_once_with("https://github.com/Rccrd12/mantissa/releases/download/v1.0.1/Mantissa-Setup.exe.sha256")
+        self.assertEqual(exits, [U.UPDATE_EXIT])
+        self.svc.close_for_restart.assert_called_once()
+        note = __import__("json").loads((self.root / U.APP_UPDATE).read_text())
+        self.assertEqual(note["tag"], "v1.0.1")
+        self.assertEqual(Path(note["installer"]).read_bytes(), payload)
+        self.assertEqual(self.u.state["phase"], "installing")
+
+    def test_a_download_that_does_not_match_is_not_installed(self):
+        ft, exits = self.run_update(b"MZ tampered", "0" * 64)
+        self.assertEqual(exits, [])
+        self.assertEqual(self.u.state["state"], "failed")
+        self.assertIn("sha256", self.u.state["error"])
+        self.assertFalse((self.root / U.APP_UPDATE).exists())
+        self.svc.close_for_restart.assert_not_called()
+
+    def test_a_release_without_the_installer(self):
+        err = U.urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+        with mock.patch.object(U, "fetch_text", side_effect=err), mock.patch.object(U.os, "_exit") as ex, \
+                mock.patch.object(U, "on_windows", return_value=True):
+            self.u.start(self.svc)
+            self.u.thread.join(10)
+            ex.assert_not_called()
+        self.assertIn("no Mantissa-Setup.exe", self.u.state["error"])
+
+    def test_download_is_whole_or_nothing(self):
+        class R:
+            headers = {"Content-Length": "10"}
+            def __init__(self): self.chunks = [b"12345", b""]
+            def read(self, n): return self.chunks.pop(0)
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        dest = self.tmp / "x.exe"
+        with mock.patch.object(U.urllib.request, "urlopen", return_value=R()):
+            with self.assertRaises(RuntimeError):
+                U.download("https://example.invalid/x", dest)
+        self.assertFalse(dest.exists())
+        self.assertFalse(dest.with_name("x.exe.part").exists())

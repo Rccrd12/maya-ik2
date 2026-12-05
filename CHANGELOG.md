@@ -21,6 +21,16 @@ change on update:
   runs the renamed engine once it is built. The first start after updating builds the engine again (its name changed).
 - Models in `Maya-data/models` stay where they are; the dashboard keeps its chats and settings from before.
 
+**Mantissa for Windows: one installer.** Every release now has `Mantissa-Setup.exe`: Qwen4-35B-A3B's engine and the
+image encoder already compiled (RTX 20, 30, 40 and 50 series), a Python of its own, and "Mantissa" in the Start menu.
+No CUDA toolkit, Visual Studio, Python or Git to install, only the NVIDIA driver 580 or newer. The first start runs the
+usual setup without the build (the PC, the context, the model found on the PC or downloaded after asking, its pack),
+then the chat opens in the browser; a second start while it runs just opens the page. The release holds that file
+alone. `mantissa.py` treats an engine whose `build/MANTISSA-BUILD.json` says `"prebuilt"` as installed:
+it asks for no toolkit, compiler or CMake and never compiles. New versions install from the page: a note in the bottom right corner
+says one is out, and Update downloads its installer (checked against its sha256), closes Mantissa, installs it with no
+window and opens Mantissa again; the page reloads by itself.
+
 The engine now holds only what runs here: Inkling (Inkling 2 Mini and Inkling-2-Small, on `mantissa-ik2`) and
 Qwen4-35B-A3B (on `mantissa`, with its 2-bit MTP drafter).
 
