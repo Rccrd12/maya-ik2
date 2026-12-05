@@ -87,7 +87,7 @@ function ModelCtx() {
     if (await confirmContext(v, tokens)) setCtx(null);
   };
   return html`<${Group} cap="The running model">
-    <div class="model-card"><${ModelLogo} model=${h.model} size=${36}/>
+    <div class="set-model"><${ModelLogo} model=${h.model} size=${36}/>
       <span><b>${modelName(h.model)}</b><span>${[h.model, engine, h.version ? `Mantissa v${h.version}` : ""].filter(Boolean).join(" · ")}</span></span></div>
     ${c ? html`<div class="set-block">
       <${CtxSlider} id="set-ctx" value=${v} now=${c.context} stops=${stops} disabled=${!!S.reload} hint=${est}

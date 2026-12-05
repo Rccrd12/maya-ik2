@@ -4890,6 +4890,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                              "total_tokens": pt + x["completion_tokens"],
                              # the part of the prompt the conversation cache already held (OpenAI's field)
                              "prompt_tokens_details": {"cached_tokens": x.get("reused") or 0}}
+            if x.get("reasoning_tokens") is not None:  # of the completion, the thinking (OpenAI's field)
+                last["usage"]["completion_tokens_details"] = {"reasoning_tokens": x["reasoning_tokens"]}
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
             yield last

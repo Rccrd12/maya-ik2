@@ -469,11 +469,13 @@ class Screen(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(T.describe(["/v/bin/cmake", "--build", "build"]), "Compiling")
 
     def test_the_logo(self):                            # font8x8 in quadrant characters, its rows as wide as each other
+        self.assertLessEqual(set("mantissa."), set(L.FONT))  # (the setup stopped at start with KeyError: 'n' after the rename)
         rows = L.big("mantissa.")
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 4)                  # (the t and the i's dot rise a row above the x-height)
         self.assertEqual(len({len(r) for r in rows}), 1)
         self.assertTrue(set("".join(rows)) <= set(L.QUADRANTS))
         self.assertEqual(L.mix("#000000", "#ffffff", 0.5), "#808080")
+        self.assertEqual(len(L.splash("Qwen4-35B-A3B").plain.splitlines()), len(rows) + 3)   # (the logo, the tagline, its rule, the link)
 
 
 if __name__ == "__main__":

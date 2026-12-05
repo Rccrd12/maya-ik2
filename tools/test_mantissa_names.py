@@ -120,5 +120,47 @@ class EngineSeesMantissaOnlySettings(unittest.TestCase):
 
 
 
+
+class ResolveExe(unittest.TestCase):
+    """A config's program: "build/mantissa-ik2" as the docs' configs write it runs on Windows (.exe), from any folder
+    (under the repo root), by its old name, and from a Visual Studio build's Release folder."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "build").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def touch(self, rel):
+        f = self.root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+        return str(f)
+
+    def test_windows_adds_exe_under_the_repo_root(self):
+        want = self.touch("build/mantissa-ik2.exe")
+        self.assertEqual(N.resolve_exe("build/mantissa-ik2", root=self.root, windows=True), want)
+        self.assertEqual(N.resolve_exe("build/mantissa-ik2", root=self.root, windows=False), "build/mantissa-ik2")
+
+    def test_the_old_name_runs_the_new_program(self):
+        want = self.touch("build/mantissa-ik2.exe")
+        self.assertEqual(N.resolve_exe("build/maya-ik2", root=self.root, windows=True), want)
+        self.assertEqual(N.resolve_exe("build/maya-ik2.exe", root=self.root, windows=True), want)
+
+    def test_linux_and_release_folder(self):
+        want = self.touch("build/mantissa-ik2")
+        self.assertEqual(N.resolve_exe("build/mantissa-ik2", root=self.root, windows=False), want)
+        rel = self.touch("build-vision/bin/Release/mantissa-vision.exe")
+        self.assertEqual(N.resolve_exe("build-vision/bin/mantissa-vision", root=self.root, windows=True), rel)
+
+    def test_missing_and_absolute(self):
+        self.assertEqual(N.resolve_exe("build/nothing", root=self.root, windows=True), "build/nothing")
+        want = self.touch("build/mantissa.exe")
+        self.assertEqual(N.resolve_exe(want, root=self.root, windows=True), want)
+        self.assertEqual(N.resolve_exe("", root=self.root), "")
+
 if __name__ == "__main__":
     unittest.main()

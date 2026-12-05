@@ -6,7 +6,7 @@ fails. Back to the [README](../README.md).
 ## What the first run does
 
 `./mantissa.sh` (`START-MANTISSA.bat` on Windows) sets up Qwen4-35B-A3B; Inkling 2 Mini has its own guide
-([INKLING2-MINI.md](INKLING2-MINI.md)), and the Windows download in the releases runs it with no build. The first run
+([models/inkling-2-mini.md](models/inkling-2-mini.md)), and the Windows download in the releases runs it with no build. The first run
 takes 20-40 minutes plus the download:
 
 1. checks the PC (GPUs, driver, CUDA toolkit, compiler, RAM, CPU);

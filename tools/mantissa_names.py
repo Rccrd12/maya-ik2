@@ -90,15 +90,42 @@ def renamed_exe(exe):
     return str(q) if q.exists() else exe
 
 
+def resolve_exe(exe, root=None, windows=None):
+    """The program a config names -> a path that runs, on this OS, from any working folder.  When it isn't there as
+    written, the first of these that is: its name from after the rename (maya-ik2 -> mantissa-ik2), the name with .exe
+    on Windows ("build/mantissa-ik2" in the docs' configs), the path under the repo root instead of the working
+    folder, a Visual Studio build's Release folder.  None there: the name as written (the start says it's missing)."""
+    if not isinstance(exe, str) or not exe:
+        return exe
+    import os
+    from pathlib import Path
+    win = os.name == "nt" if windows is None else windows
+    p = Path(exe)
+    stem, ext = (p.name[:-4], p.name[-4:]) if p.name.lower().endswith(".exe") else (p.name, "")
+    stems = [OLD_EXES[stem], stem] if stem in OLD_EXES else [stem]
+    exts = [ext] if ext else ([".exe", ""] if win else [""])
+    root = Path(root) if root else Path(__file__).resolve().parents[1]
+    dirs = [p.parent] if p.is_absolute() else [p.parent, root / p.parent]
+    for d in dirs:
+        for sub in ("", "Release"):
+            for st in stems:
+                for e in exts:
+                    q = d / sub / (st + e) if sub else d / (st + e)
+                    if q.is_file():
+                        return str(q)
+    return exe
+
+
 def env_in(cfg):
     """A config as read from disk -> its "env" under the names the code reads (in place; returned).  Where a config
     has a setting under more than one name, the MANTISSA_ one counts (then MAYA_, then STRATA_).  A program it names
-    by its name from before the rename runs as the renamed one when that is built (renamed_exe)."""
+    by its name from before the rename runs as the renamed one when that is built, and a path written without .exe
+    or relative to the repo runs on Windows and from any folder (resolve_exe)."""
     if isinstance(cfg, dict):
         if "exe" in cfg:
-            cfg["exe"] = renamed_exe(cfg["exe"])
+            cfg["exe"] = resolve_exe(cfg["exe"])
         if isinstance(cfg.get("vision"), dict) and "exe" in cfg["vision"]:
-            cfg["vision"]["exe"] = renamed_exe(cfg["vision"]["exe"])
+            cfg["vision"]["exe"] = resolve_exe(cfg["vision"]["exe"])
     e = cfg.get("env") if isinstance(cfg, dict) else None
     if isinstance(e, dict):
         out = {}

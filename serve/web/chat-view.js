@@ -151,28 +151,13 @@ class Answer extends Component {
       const body = d.querySelector(".think__body");
       if (d.open && body.dataset.pending) { body.textContent = this.props.m.reasoning; delete body.dataset.pending; }
     };
-    // the answer's numbers (tokens, speed, the prompt read): behind the info button, a tap or a click shows them
-    this.info = (open) => {
-      const pop = this.pop, btn = this.infoBtn;
-      if (!pop || open === !pop.hidden) return;
-      pop.hidden = !open;
-      btn.setAttribute("aria-expanded", String(open));
-      btn.classList.toggle("is-on", open);
-      const thread = this.base && this.base.closest(".thread");
-      if (thread) thread.classList.toggle("has-pop", open);   // (room under the last answer for it, while open)
-      if (open) {
-        // (the last answer's would open under the message box: the chat scrolls it into sight above the box)
-        const sc = chatView.el, dock = document.querySelector(".chat__dock");
-        const over = sc && dock ? pop.getBoundingClientRect().bottom + 12 - dock.getBoundingClientRect().top : 0;
-        if (over > 0) sc.scrollBy({top: over, behavior: "smooth"});
-        this.away = (e) => { if (!pop.contains(e.target) && !btn.contains(e.target)) this.info(false); };
-        this.esc = (e) => { if (e.key === "Escape") { e.stopPropagation(); this.info(false); btn.focus(); } };
-        setTimeout(() => document.addEventListener("pointerdown", this.away, true), 0);
-        document.addEventListener("keydown", this.esc, true);
-      } else {
-        document.removeEventListener("pointerdown", this.away, true);
-        document.removeEventListener("keydown", this.esc, true);
-      }
+    // the answer's numbers on its bar, as Lumo: hovered or focused, their details open above them, or below when the
+    // chat has no room above
+    this.place = () => {
+      const el = this.speedEl, pop = el && el.querySelector(".speed-details"), sc = chatView.el;
+      if (!pop || !sc) return;
+      const room = el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+      el.classList.toggle("below", room < pop.offsetHeight + 12);
     };
     this.copy = () => {
       copyText(this.props.m.text, true);
@@ -182,7 +167,7 @@ class Answer extends Component {
     };
   }
   componentDidMount() { painters.set(this.props.m, this.paint); this.update(this.props, true); }
-  componentWillUnmount() { this.info(false); if (painters.get(this.props.m) === this.paint) painters.delete(this.props.m); }
+  componentWillUnmount() { if (painters.get(this.props.m) === this.paint) painters.delete(this.props.m); }
   shouldComponentUpdate(np) {
     if (np.m !== this.props.m) return true;
     this.update(np, false);
@@ -231,15 +216,29 @@ class Answer extends Component {
       patchHtml(body, answerHtml(m, streaming));
     }
     body.classList.toggle("is-streaming", streaming && !!m.text);
+    // as Lumo: "698 tokens · 44 tok/s" under the answer being written, a glowing dot before it
+    const lv = streaming && !m.error ? liveSpeed(m) : null, line = this.liveEl;
+    line.hidden = !lv;
+    if (lv && line.lastChild.textContent !== lv) line.lastChild.textContent = lv;
     const acts = this.acts;
-    // (a stop stays in sight; the numbers go behind the info button, a line each)
-    acts.querySelector(".answer__meta").textContent = !streaming && m.stopped ? "Stopped" : "";
-    const lines = streaming ? [] : (m.meta || "").split(" · ").filter(Boolean).map((t) => t[0].toUpperCase() + t.slice(1));
-    this.infoBtn.hidden = !lines.length;
-    if (!lines.length) this.info(false);
-    if (this.pop.dataset.text !== lines.join("\n")) {
-      this.pop.dataset.text = lines.join("\n");
-      this.pop.replaceChildren(...lines.map((t) => { const d = document.createElement("div"); d.textContent = t; return d; }));
+    // (a stop stays in sight, and so does the tool rounds' limit; the numbers go on the bar, their details on hover)
+    acts.querySelector(".answer__meta").textContent = streaming ? "" :
+      m.limit ? `Stopped at the limit of ${m.limit} tool rounds` : m.stopped ? "Stopped" : "";
+    const sp = streaming ? null : speedView(m), el = this.speedEl;
+    el.hidden = !sp;
+    const key = sp ? JSON.stringify(sp) : "";
+    if (sp && el.dataset.key !== key) {
+      el.dataset.key = key;
+      el.firstChild.textContent = sp.text;
+      el.lastChild.replaceChildren(...sp.rows.map((r) => {
+        if (!r) { const d = document.createElement("div"); d.className = "speed-rule"; return d; }
+        const d = document.createElement("div"), a = document.createElement("span"), b = document.createElement("span");
+        d.className = "speed-row";
+        a.textContent = r[0];
+        b.textContent = r[1];
+        d.append(a, b);
+        return d;
+      }));
     }
     acts.querySelector("[data-a=copy]").hidden = streaming || !m.text;
     acts.querySelector("[data-a=regen]").hidden = streaming || !!S.busy || !last;   // the last answer only, when nothing runs
@@ -251,16 +250,62 @@ class Answer extends Component {
         <summary><span class="think__title"></span><${Icon} name="chevron" sm cls="chev"/></summary>
         <div class="think__body"></div></details>
       <div class="answer__body prose" ref=${(e) => { this.body = e; }}></div>
+      <div class="reply-speed live num" hidden ref=${(e) => { this.liveEl = e; }}><span></span></div>
       <div class="answer__actions" ref=${(e) => { this.acts = e; }}>
         <button type="button" class="icon-btn icon-btn--sm" data-a="copy" aria-label="Copy the answer" title="Copy" onClick=${this.copy}><${Icon} name="copy" sm/></button>
         <button type="button" class="icon-btn icon-btn--sm" data-a="regen" aria-label="Write this answer again" title="Regenerate" onClick=${regenerate}><${Icon} name="refresh" sm/></button>
-        <span class="anchor">
-          <button type="button" class="icon-btn icon-btn--sm" data-a="info" ref=${(e) => { this.infoBtn = e; }} hidden aria-label="About this answer"
-            title="Tokens and speed" aria-haspopup="dialog" aria-expanded="false" onClick=${() => this.info(this.pop.hidden)}><${Icon} name="info" sm/></button>
-          <div class="answer__pop" role="dialog" aria-label="About this answer" hidden ref=${(e) => { this.pop = e; }}></div></span>
+        <span class="msg-speed num" tabIndex="0" hidden ref=${(e) => { this.speedEl = e; }} onMouseEnter=${this.place} onFocus=${this.place}><span
+          class="msg-speed-text"></span><div class="speed-details" role="tooltip"></div></span>
         <span class="answer__meta"></span></div>
     </article>`;
   }
+}
+
+// ------------------------------------------------------------------ an answer's tokens and speed, as Lumo shows them
+// "1,2 s", "4 min 39 s": tenths under a minute
+function secondsText(secs) {
+  if (secs < 60) return `${fmt(secs, secs < 10 ? 1 : 0)} s`;
+  const m = Math.floor(Math.round(secs) / 60), s = Math.round(secs) % 60;
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : s ? `${m} min ${s} s` : `${m} min`;
+}
+const tokensText = (n) => `${fmt(Math.round(n))} tokens`;
+// "44 tok/s" (a decimal under 10), or null while it would mean nothing (under half a second, a single token)
+function rateText(sp) {
+  const r = sp.rate || (sp.secs >= 0.5 && sp.tokens >= 2 ? sp.tokens / sp.secs : null);
+  return r ? `${fmt(r, r < 10 ? 1 : 0)} tok/s` : null;
+}
+// the answer being written: its tokens so far (the engine's count when it is the one answer running, else the stream's)
+// and how fast - the engine's live rate, else the tokens over the time since the first; null before the first token
+function liveSpeed(m) {
+  const live = (S.metrics && S.metrics.live) || {}, one = live.state === "generating" && (live.active || 1) === 1;
+  const n = one && live.generated ? Math.max(live.generated, m._n || 0) : m._n;
+  if (!n) return null;
+  const secs = m._t0 ? (performance.now() - m._t0) / 1000 : 0;
+  const rate = rateText({tokens: n, secs, rate: one ? live.tok_s : null});
+  return rate ? `${tokensText(n)} · ${rate}` : tokensText(n);
+}
+// what the bar shows ("698 tokens · 44 tok/s") and the rows of its details: the reasoning and the answer, the speed;
+// then the question read and the whole turn's time, under a rule. An answer saved before keeps its old line.
+export function speedView(m) {
+  const sp = m.speed;
+  if (!sp) {
+    const parts = (m.meta || "").split(" · ").filter((t) => t && !/^stopped/i.test(t));
+    if (!parts.length || !/tokens$/.test(parts[0])) return null;
+    const head = parts[1] && /tok\/s$/.test(parts[1]) ? 2 : 1;
+    const rest = parts.slice(head).map((t) => [t[0].toUpperCase() + t.slice(1), ""]);
+    return {text: parts.slice(0, head).join(" · "), rows: rest.length ? rest : [["Answer", parts[0]]]};
+  }
+  const rate = rateText(sp), reasoning = Math.min(sp.reasoning || 0, sp.tokens);
+  const read = sp.promptSecs > 0 ? (sp.promptTokens != null ? `${tokensText(sp.promptTokens)} · ${secondsText(sp.promptSecs)}`
+                                                              : secondsText(sp.promptSecs)) : null;
+  const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;
+  const first = [reasoning > 0 ? ["Reasoning", tokensText(reasoning)] : null, ["Answer", tokensText(sp.tokens - reasoning)],
+                 rate ? ["Speed", rate] : null];
+  const second = [read ? ["Reading the question", read] : null, ran ? ["Tool calls", fmt(ran)] : null,
+                  sp.totalSecs > 0 ? ["Total time", secondsText(sp.totalSecs)] : null];
+  const rule = second.some(Boolean) ? [0] : [];
+  return {text: rate ? `${tokensText(sp.tokens)} · ${rate}` : tokensText(sp.tokens),
+          rows: [...first.filter(Boolean), ...rule.map(() => null), ...second.filter(Boolean)]};
 }
 
 function Thread() {

@@ -264,7 +264,7 @@ The same notebook confirmed that Unsloth's two GGUF layouts (`inkling2`, before 
 
 ## 4. Your own machine
 
-Build `mantissa-ik2` as in the [quick start](../../README.md#quick-start), then make a prompt file of token ids and run the engine directly. The tokenizer files come from the quick start's `strata_tokenizer.py` step:
+Build `mantissa-ik2` as in the [quick start](../../docs/models/inkling-2-mini.md#build-from-source-linux-and-windows), then make a prompt file of token ids and run the engine directly. The tokenizer files come from the quick start's `strata_tokenizer.py` step:
 
 ```bash
 python - <<'PY'

@@ -1,7 +1,8 @@
 # The models
 
 Two model families run here, each on an engine built for it. This page has each one's files, what they need and
-what is special about it. Back to the [README](../README.md).
+what is special about it. Back to the [README](../README.md). The full guide of each model, with its benchmarks:
+[Qwen4-35B-A3B](models/qwen4-35b-a3b.md), [Inkling 2 Mini](models/inkling-2-mini.md).
 
 - [Qwen4-35B-A3B](#qwen4-35b-a3b)
 - [Inkling 2 Mini](#inkling-2-mini)
@@ -44,8 +45,9 @@ the experts plus 13 GiB. The tensor types of every file, layer by layer, are in
 - **Pictures:** the model's vision tower (`mmproj-F16.gguf`, 0.9 GB), read by `mantissa-vision` on the GPU only while a
   picture is encoded.
 - **Thinking levels:** none, low, high and xhigh.
-- **Measured** (UD-Q4_K_S): on an RTX 5070 Laptop 8 GB with a Core Ultra 9 285H and 32 GB of RAM, 53-60 tok/s decoded
-  and prompts read at about 1000 tok/s. The other quants are new here and not measured yet.
+- **Measured** (UD-Q4_K_S): on an RTX 5070 Laptop 8 GB with a Core Ultra 9 285H and 32 GB of RAM, 54-62 tok/s decoded
+  (depending on the prompt) and prompts read at about 900-1,200 tok/s; against other engines in
+  [the Qwen4 guide](models/qwen4-35b-a3b.md#against-other-engines). The other quants are new here and not measured yet.
 
 Set it up with `./mantissa.sh --setup` (`START-MANTISSA.bat --setup` on Windows). Its settings: [SETTINGS.md](SETTINGS.md#qwen4-35b-a3b).
 

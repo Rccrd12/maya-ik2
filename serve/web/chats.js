@@ -354,6 +354,15 @@ function answerMeta(m, n, secs) {
   const s = parts.join(" · ");   // ("Stopped", not "stopped", when nothing comes before it: a stop has no usage)
   return s && s[0].toUpperCase() + s.slice(1);
 }
+// the answer's numbers for its bar, as Lumo keeps them: the tokens (and of them the reasoning), how fast, the question
+// read (its new tokens and how long) and the whole turn's time, its tools included - only what is known
+function speedOf(m, n, secs, usage, whole) {
+  const t = m.timings || {}, why = (usage && usage.completion_tokens_details) || {};
+  return {tokens: n, secs: Math.round(secs * 100) / 100, rate: t.predicted_per_second || null,
+          reasoning: why.reasoning_tokens != null ? why.reasoning_tokens : null,
+          promptTokens: t.prompt_n != null ? t.prompt_n : null, promptSecs: t.prompt_ms ? t.prompt_ms / 1000 : null,
+          totalSecs: whole && m.time ? Math.round((Date.now() - m.time) / 100) / 10 : null};
+}
 // when the page was last shown: a phone's page wakes with its Wi-Fi still coming back, so the reconnecting's 10
 // minutes count from the moment the page is seen again, not from before the screen slept
 let shownAt = Date.now();
@@ -371,7 +380,7 @@ export async function answer(resumeJob = null) {
   let m;
   if (resumeJob) {
     m = messages[messages.length - 1];
-    Object.assign(m, {text: "", reasoning: "", tools: [], error: undefined, meta: undefined, stopped: undefined});
+    Object.assign(m, {text: "", reasoning: "", tools: [], error: undefined, meta: undefined, speed: undefined, stopped: undefined, _n: undefined, _t0: undefined});
   } else {
     m = {id: uid(), role: "assistant", text: "", reasoning: "", time: Date.now()};
     messages.push(m);
@@ -449,6 +458,10 @@ export async function answer(resumeJob = null) {
         if (j.strata_mcp) { onTool(m, j.strata_mcp); emit(); }
         const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
         const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
+        if (d.reasoning_content || d.content) {               // (the line under the answer being written: its tokens so far)
+          m._n = (m._n || 0) + 1;
+          if (!m._t0) m._t0 = performance.now();
+        }
         if (d.reasoning_content) {
           if (!firstAt) firstAt = performance.now();
           if (!thinkStart) thinkStart = performance.now();
@@ -527,7 +540,10 @@ export async function answer(resumeJob = null) {
   if (usage) m.usage = {prompt: usage.prompt_tokens, completion: usage.completion_tokens,
                         cached: (usage.prompt_tokens_details || {}).cached_tokens || 0};
   for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
-  m.meta = answerMeta(m, n, firstAt ? (performance.now() - firstAt) / 1000 : 0);
+  const secs = firstAt ? (performance.now() - firstAt) / 1000 : 0;
+  m.meta = answerMeta(m, n, secs);
+  delete m._n; delete m._t0;
+  m.speed = n ? speedOf(m, n, secs, usage, !resumeJob) : undefined;
   if (keep) m.lost = true;                         // (pending and its id stay: resumePending(true) takes it up later)
   else { delete m.pending; delete m.job; delete m.lost; }
   if (m._md) m._md = null;

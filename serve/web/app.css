@@ -213,15 +213,29 @@
 .dot-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--st-ink); animation: pulse 1s ease-in-out infinite; }
 .answer__actions { display: flex; align-items: center; gap: 2px; margin-left: -8px; min-height: 32px; }
 .answer__meta { margin-left: 8px; font-size: var(--st-fs-sm); color: var(--st-ink-muted); font-variant-numeric: tabular-nums; }
-/* the answer's numbers, behind its info button: a line each, below it */
-.answer__pop { position: absolute; z-index: 20; left: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, 80vw);
-               display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: var(--st-r-md); background: var(--st-surface);
-               box-shadow: var(--st-shadow-soft); font-size: var(--st-fs-sm); color: var(--st-ink-soft); font-variant-numeric: tabular-nums;
-               line-height: 1.45; animation: pop 120ms var(--st-ease); }
-.answer__pop[hidden] { display: none; }
-.thread.has-pop { padding-bottom: 130px; }
-.answer__pop > div:first-child { color: var(--st-ink); font-weight: 600; }
-.answer__actions .icon-btn.is-on { background: var(--st-surface-2); color: var(--st-ink); }
+/* the answer's tokens and speed on its bar, as Lumo: "698 tokens · 44 tok/s", its details on hover or focus, above it
+   (below when the chat has no room above) - labels on the left, dim, values on the right, a rule before the question read */
+.msg-speed { position: relative; margin-left: 6px; padding: 0 5px; font-size: var(--st-fs-sm); color: var(--st-ink-muted);
+             white-space: nowrap; cursor: default; outline: none; }
+.msg-speed[hidden] { display: none; }
+.msg-speed:hover .msg-speed-text, .msg-speed:focus-visible .msg-speed-text { color: var(--st-ink-soft); }
+.msg-speed:focus-visible { border-radius: 6px; box-shadow: 0 0 0 2px var(--st-focus, var(--st-accent)); }
+.speed-details { position: absolute; z-index: 20; left: -8px; bottom: calc(100% + 6px); min-width: 260px; padding: 8px 13px;
+                 border-radius: 12px; background: var(--st-surface); box-shadow: var(--st-shadow-pop); font-size: var(--st-fs-sm);
+                 color: var(--st-ink-soft); white-space: nowrap; opacity: 0; visibility: hidden; pointer-events: none;
+                 transition: opacity .12s ease-out, visibility .12s; }
+.msg-speed.below .speed-details { bottom: auto; top: calc(100% + 6px); }
+.msg-speed:hover .speed-details, .msg-speed:focus-visible .speed-details { opacity: 1; visibility: visible; }
+@media (hover: none) { .msg-speed:focus .speed-details { opacity: 1; visibility: visible; } }   /* (a tap, on a phone) */
+/* the answer being written, as Lumo: "698 tokens · 44 tok/s" on a line under its text, a glowing dot before it */
+.reply-speed { display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: var(--st-fs-sm); color: var(--st-ink-muted);
+               white-space: nowrap; user-select: none; }
+.reply-speed[hidden] { display: none; }
+.reply-speed.live::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-accent);
+                            box-shadow: 0 0 6px var(--st-accent); }
+.speed-row { display: flex; justify-content: space-between; gap: 24px; line-height: 24px; }
+.speed-row > span:first-child { color: var(--st-ink-muted); }
+.speed-rule { height: 1px; margin: 5px 0; background: var(--st-hair); }
 
 /* an MCP tool call inside an answer */
 .tool { margin: 4px 0; border: 0; border-radius: var(--st-r-md); background: var(--st-card); font-size: var(--st-fs-md); }
@@ -295,6 +309,9 @@
 .model-card .pill { height: 24px; padding: 0 9px; gap: 6px; font-size: var(--st-fs-xs); }
 .model-card__facts { display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: var(--st-fs-sm); color: var(--st-ink-muted); }
 .model-card__facts b { margin-left: 6px; font-size: var(--st-fs-md); font-weight: 600; color: var(--st-ink); }
+/* the card has the buttons' own fill: Switch model one step lighter, so it reads as a button */
+.model-card > .btn--secondary { background: var(--st-fill-hover); }
+.model-card > .btn--secondary:hover { background: color-mix(in srgb, var(--st-fill-hover), var(--st-ink) 8%); }
 /* a phone: the card one row (a button: the Models page) */
 .model-card--phone { width: 100%; flex-wrap: nowrap; gap: 12px; padding: 10px 12px 10px 10px; color: var(--st-ink); text-align: left; }
 .model-card--phone:active { background: var(--st-surface-2); }
