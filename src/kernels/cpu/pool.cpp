@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -247,6 +249,42 @@ int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+// MANTISSA_POOL_PARK_WAIT: whether a phase waits for every worker to park again before it returns and before the
+// next one is published.  ON by default (=0 turns it off).  Without it the protocol is still safe: every claim
+// carries its batch's epoch (issue #29), so a worker on its way back to the park can only fail its claim, and
+// `wait_done` already proves every job of the phase has finished (pool_split_test checks it bit for bit).  But
+// the field test on a Core Ultra 9 285H (2026-12-05, Qwen4 35B-A3B, 3 runs each) found no decode gain without the
+// wait and prompts ~2% slower in 3 runs of 3, so the default stays the measured one.  The tail trace below showed
+// where that CPU's time goes instead: tasks held mid-way (4.6 s) over the work itself (2.1 s), on the E-core
+// workers - see MANTISSA_POOL_TASKS.
+bool park_wait() {
+    static const bool v = [] { const char* e = std::getenv("MANTISSA_POOL_PARK_WAIT"); return !(e && e[0] == '0'); }();
+    return v;
+}
+// MANTISSA_POOL_TASKS=k: each row-split phase is cut into k tasks per thread (default 3).  A thread that is slow
+// (an E-core, or preempted) holds its task's rows to the end, so smaller tasks let the fast threads take more of
+// the phase; too small and the claims cost more than they save.  For field tests (try 6 and 8 on a hybrid CPU).
+int tasks_per_thread() {
+    static const int v = [] {
+        const char* e = std::getenv("MANTISSA_POOL_TASKS");
+        const int k = e ? std::atoi(e) : 3;
+        return k >= 1 && k <= 32 ? k : 3;
+    }();
+    return v;
+}
+// MANTISSA_POOL_TAIL=1: where a slow pool phase lost its time (the GPU waits on the slowest task of every layer's
+// phase).  Each task's thread, start and end are recorded; every 4096 phases one line gives the phase time's
+// percentiles and, for the phases over 100 us, whether the slowest thread was held MID-TASK (its task ran more
+// than 4x the phase's median task: preempted or stalled while it held rows) or STARTED LATE (its first claim came
+// over 50 us after the publish: a late wake-up), and which threads those were.
+bool tail_trace() {
+    static const bool v = [] { const char* e = std::getenv("MANTISSA_POOL_TAIL"); return e && e[0] == '1'; }();
+    return v;
+}
 }  // namespace
 
 void ExpertPool::diag(std::FILE* f) const {
@@ -276,11 +314,16 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works) : host_works_(h
     const std::vector<int> cores = physical_cores(true);
     n_ = n_workers > 0 ? n_workers : (int) cores.size();
     // The default on a hybrid CPU with cores outside the L3 (the 285H: 6 P + 8 E in it, 2 LP E-cores on the SoC
-    // tile): the L3's cores less the host's and one left to the OS and the GPU driver - a pool phase waits for its
-    // slowest worker, and on the 285H 6, 8 and 12 workers decode Qwen4-35B alike while 13 (every L3 core) is slower.
+    // tile): the L3's cores less the host's and five left to the OS and the GPU driver - a pool phase waits for its
+    // slowest worker, and 13 workers (every L3 core) decode slower.  It was "less two" (12 workers on the 285H) until
+    // the field test of the 8 GB laptop: with 12 workers the E-cores ran at 90% while decoding and an ordinary thread
+    // woke up to 18-22 ms late at p99 (40 ms at worst; typing lagged), with 8 at 1 ms (4 ms at worst, as idle), for
+    // 59 tok/s instead of 61 and the same prompt speed.  At least the L3's cores less one, up to 4, on a small CPU.
     // MANTISSA_POOL_CORES (an explicit order) and --pool-workers keep their own count.
-    if (n_workers <= 0 && g_l3_cores.load() > 0 && std::getenv("MANTISSA_POOL_CORES") == nullptr)
-        n_ = (std::min)(n_, (std::max)(1, g_l3_cores.load() - 2));
+    if (n_workers <= 0 && g_l3_cores.load() > 0 && std::getenv("MANTISSA_POOL_CORES") == nullptr) {
+        const int l3 = g_l3_cores.load();
+        n_ = (std::min)(n_, (std::max)({1, (std::min)(4, l3 - 1), l3 - 6}));
+    }
     if (n_ < 1) n_ = 1;
     scratch_.resize((size_t) n_);
     wstate_.reset(new std::atomic<int32_t>[(size_t) n_]);
@@ -449,6 +492,8 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
         const int ci = claim(epoch);
         if (ci < 0) break;
         const uint32_t i = (uint32_t) ci;
+        const bool tr = tail_trace() && i < (uint32_t) kTraceMax;
+        if (tr) { tr_start_[i] = now_ns(); tr_who_[i] = id; }
         if (id >= 0) wstate_[(size_t) id].store(ci, std::memory_order_relaxed);
         else { hstate_.store(ci, std::memory_order_relaxed); hstate_ms_.store(now_ms(), std::memory_order_relaxed); }
         if (mode_ == 0) {
@@ -519,18 +564,67 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
                 r += r1 - r0;
             }
         }
+        if (tr) tr_end_[i] = now_ns();
         done_.fetch_add(1, std::memory_order_release);
     }
 }
 
+void ExpertPool::tail_note(int n, int64_t t_pub, int64_t t_end) {
+    // (host thread only, after wait_done: every task's record happened before its `done`)
+    const int m = (std::min)(n, kTraceMax);
+    const double us = (double) (t_end - t_pub) / 1000.0;
+    tr_hist_[us < 25 ? 0 : us < 50 ? 1 : us < 100 ? 2 : us < 200 ? 3 : us < 500 ? 4 : us < 1000 ? 5 : 6] += 1;
+    tr_sum_us_ += us;
+    ++tr_phases_;
+    if (us >= 100.0 && m > 0) {
+        int slow = 0;
+        std::vector<int64_t> dur((size_t) m);
+        for (int i = 0; i < m; ++i) {
+            dur[(size_t) i] = tr_end_[i] - tr_start_[i];
+            if (tr_end_[i] > tr_end_[slow]) slow = i;
+        }
+        std::vector<int64_t> sorted = dur;
+        std::nth_element(sorted.begin(), sorted.begin() + m / 2, sorted.end());
+        const int64_t med = sorted[(size_t) m / 2];
+        const int who = tr_who_[slow];
+        int64_t first = INT64_MAX;   // the slow thread's first claim of the phase
+        for (int i = 0; i < m; ++i) if (tr_who_[i] == who) first = (std::min)(first, tr_start_[i]);
+        int kind = 2;
+        if (dur[(size_t) slow] > 4 * (std::max<int64_t>)(med, 1000)) kind = 0;
+        else if (first - t_pub > 50000) kind = 1;
+        tr_kind_[kind] += 1;
+        tr_kind_us_[kind] += us;
+        const int slot = who < 0 ? 0 : 1 + (std::min)(who, 62);
+        tr_thread_[slot] += 1;
+    }
+    if (tr_phases_ % 4096 != 0) return;
+    std::string th;
+    for (int i = 0; i < 64; ++i)
+        if (tr_thread_[i] > 0) {
+            char b[40];
+            if (i == 0) std::snprintf(b, sizeof b, " host:%lld", tr_thread_[i]);
+            else std::snprintf(b, sizeof b, " w%d:%lld", i - 1, tr_thread_[i]);
+            th += b;
+        }
+    std::fprintf(stderr, "mantissa pool tail: %lld phases, mean %.1f us; <25us %lld, 25-50 %lld, 50-100 %lld, 100-200 %lld, "
+                         "200-500 %lld, 0.5-1ms %lld, >1ms %lld; over 100 us: held mid-task %lld (%.1f ms), started late %lld "
+                         "(%.1f ms), evenly long (the work itself) %lld (%.1f ms); slowest thread:%s\n",
+                 (long long) tr_phases_, tr_sum_us_ / (double) tr_phases_, tr_hist_[0], tr_hist_[1], tr_hist_[2], tr_hist_[3],
+                 tr_hist_[4], tr_hist_[5], tr_hist_[6], tr_kind_[0], tr_kind_us_[0] / 1000.0, tr_kind_[1],
+                 tr_kind_us_[1] / 1000.0, tr_kind_[2], tr_kind_us_[2] / 1000.0, th.c_str());
+    std::fflush(stderr);
+}
+
 void ExpertPool::run_phase(int mode, int n_tasks) {
-    wait_parked("before a phase");
+    if (park_wait()) wait_parked("before a phase");
     mode_ = mode;
     njobs_ = n_tasks;
+    const int64_t t_pub = tail_trace() ? now_ns() : 0;
     const uint32_t e = begin_batch(n_tasks);
     if (host_works_) drain(-1, host_scratch_, e);
     wait_done(n_tasks);
-    wait_parked("after a phase");
+    if (tail_trace()) tail_note(n_tasks, t_pub, now_ns());
+    if (park_wait()) wait_parked("after a phase");
     hstate_.store(kIdle, std::memory_order_relaxed);
     hstate_ms_.store(now_ms(), std::memory_order_relaxed);
 }
@@ -571,7 +665,7 @@ void ExpertPool::run_split_multi(ExpertJobMulti* jobs, int n) {
     const auto t0 = std::chrono::steady_clock::now();
     mjobs_ = jobs;
     const int threads = n_ + (host_works_ ? 1 : 0);
-    mtasks_ = 3 * threads;
+    mtasks_ = tasks_per_thread() * threads;
     mrows_ = (int64_t) n * FF;
     run_phase(3, mtasks_);
     const auto t1 = std::chrono::steady_clock::now();
@@ -599,7 +693,7 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
         mjobs_ = jobs + b0;
         nfmt_ = &f;
         const int threads = n_ + (host_works_ ? 1 : 0);
-        mtasks_ = 3 * threads;
+        mtasks_ = tasks_per_thread() * threads;
         mrows_ = (int64_t) nb * f.n_ff;
         const auto a = std::chrono::steady_clock::now();
         run_phase(5, mtasks_);

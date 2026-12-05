@@ -285,7 +285,7 @@ struct Options {
     std::string draft_log;       ///< --draft-log FILE: one line per decode window (the CLI's decode)
     /// Plan v0.3 P6: the share (0..1) of each layer's distinct missed experts the GPU reads over PCIe from the
     /// pinned arena while the CPU computes the rest (verify windows).
-    double pcie_frac = -1.0;   ///< < 0: the model's default (0.2 direct for the Q2_0 pack, 0.55 DMA for native packs)
+    double pcie_frac = -1.0;   ///< < 0: the model's default (0.2 direct for the Q2_0 pack, 0 for native packs: field-tested, see below)
     std::string pcie_mode = "auto";   ///< auto | dma | kernel | direct
     /// Plan v0.3 P6: every `adapt_every` rounds, swap up to `adapt_swaps` of the most-routed missing experts into
     /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency.
@@ -1677,8 +1677,20 @@ int main(int argc, char** argv) {
         o.pcie_frac = 0.0;
         std::fprintf(stderr, "mantissa generate: --dflash2: pcie_frac 0 (every missed expert on the CPU; --pcie-frac sets it)\n");
     }
+    // Field test on the 8 GB laptop (RTX 5070 Laptop, Core Ultra 9 285H, Qwen4-35B-A3B native pack, MTP --spec 2, the
+    // async-LRU prompt, 1536 tokens, A/B/A/B): 0.55 decoded 65 tok/s, 0 decoded 69-70 - the GPU's wait for the
+    // window's rings fell 4.3 ms/round while the CPU pool took 2.3 more, and prompt speed did not move (the prompt
+    // path streams the experts by itself).  So a native pack defaults to 0 (every missed expert on the CPU);
+    // MANTISSA_PCIE_FRAC_NATIVE=0.55 or --pcie-frac bring the share back, and `--calibrate` still sweeps it.
+    double native_base = 0.0;
+    if (const char* v = std::getenv("MANTISSA_PCIE_FRAC_NATIVE")) native_base = std::clamp(std::atof(v), 0.0, 1.0);
+    if (o.pcie_frac < 0.0 && native_pack && native_base <= 0.0) {
+        o.pcie_frac = 0.0;
+        std::fprintf(stderr, "mantissa generate: pcie_frac 0: every missed expert is computed on the CPU (--pcie-frac N "
+                             "to send a share over PCIe)\n");
+    }
     if (o.pcie_frac < 0.0) {
-        const double base = native_pack ? 0.55 : 0.2;
+        const double base = native_pack ? native_base : 0.2;
         const double bw = native_pack ? probe_pcie_h2d_gbps() : -1.0;
         if (!native_pack) {
             o.pcie_frac = base;
@@ -1720,6 +1732,11 @@ int main(int argc, char** argv) {
     }
     // Plan v0.3 P1: tensors served in native form are not also loaded in canonical form (~2.7 GB of VRAM back
     // to the expert cache with --native).  `--keep-canonical` loads both, as before.
+    // The fused hyper-connection read (Plan v0.3 P3): the per-stage and dump measurements need the unfused layout
+    // of R, so they keep the old kernels - and then the hc weights stay in their BF16 form (native_dense.hpp).
+    const bool fused_gr = o.gr_native_mmvf && !o.no_fused_gr && !o.gpu_stages && o.dump_layers.empty() &&
+                          o.dump_halves.empty() && !o.stage_timing;
+    strata::core::native_dense_set_hc(fused_gr);
     std::set<std::string> skip;
     if (!o.keep_canonical) {
         if (!o.native_dense_gguf.empty() &&
@@ -1770,8 +1787,7 @@ int main(int argc, char** argv) {
     strata::core::layer_set_publish_kernel(!o.no_publish_kernel);
     strata::core::layer_set_fused_gdn(!o.no_fused_gdn);
     strata::core::layer_set_fast_select(!o.no_fast_select);
-    strata::core::layer_set_fused_gr(o.gr_native_mmvf && !o.no_fused_gr && !o.gpu_stages && o.dump_layers.empty() &&
-                                     o.dump_halves.empty() && !o.stage_timing);
+    strata::core::layer_set_fused_gr(fused_gr);
     strata::core::layer_set_native_bf16(o.native_bf16);
     strata::core::layer_set_native_flash_attn_short(o.native_flash_attn_short);
     strata::kernels::ple_set_native_bf16(o.native_bf16_extra);

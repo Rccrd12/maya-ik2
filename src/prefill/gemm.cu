@@ -133,4 +133,19 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     f16(X, scratch_, Y, T, N, K, ldy, beta);
 }
 
+void Gemm::native_bf16(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
+                       int64_t ldy, float beta) {
+    if (ldy <= 0) ldy = N;
+    const int64_t rows = N * K > scratch_elems_ ? scratch_elems_ / K : N;
+    if (rows <= 0) {
+        std::fprintf(stderr, "prefill gemm: scratch too small for K=%lld\n", (long long) K);
+        strata::prefill::fail("prefill gemm: the scratch is too small for K=" + std::to_string((long long) K));
+    }
+    for (int64_t r0 = 0; r0 < N; r0 += rows) {
+        const int64_t n = (N - r0 < rows) ? N - r0 : rows;
+        strata::kernels::dequant_bf16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
+        bf16(X, scratch_, Y + r0, T, n, K, ldy, beta);
+    }
+}
+
 }  // namespace strata::prefill

@@ -37,6 +37,12 @@ public:
     void native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                 int64_t ldy = 0, float beta = 0.0f);
 
+    /// W given as native GGUF blocks of `ggml_type`, dequantized to BF16 in the scratch, X in BF16 - for the
+    /// weights whose BF16 form is the reference (the hyper-connection read under MANTISSA_HC_NATIVE: the same
+    /// BF16 values `iq_pack.py --compat-bf16` would have written, so the prompt path's arithmetic is unchanged).
+    void native_bf16(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
+                     int64_t ldy = 0, float beta = 0.0f);
+
     /// Caller-owned buffers only: the scratch and workspace moved (the prompt path laid its buffers out again).
     void rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes);
 

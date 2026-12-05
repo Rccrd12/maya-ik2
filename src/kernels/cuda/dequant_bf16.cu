@@ -182,6 +182,26 @@ __global__ void dequant_q8_0_f16_kernel(const uint8_t* __restrict__ blocks, int6
     out[i] = make_uint4(h[0], h[1], h[2], h[3]);
 }
 
+// The same for BF16 (the prompt path's hyper-connection weights under MANTISSA_HC_NATIVE: 240 matrices dequantized
+// per sub-batch, where the generic kernel halved the prompt speed on the field test).  f2bf is group32's rounding,
+// so the values are bitwise the generic kernel's.
+__global__ void dequant_q8_0_bf16_kernel(const uint8_t* __restrict__ blocks, int64_t row_bytes, int64_t row0, int64_t rows,
+                                         int64_t runs_per_row, uint4* __restrict__ out) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= rows * runs_per_row) return;
+    const int64_t r = i / runs_per_row, c8 = i % runs_per_row;
+    const uint8_t* b = blocks + (row0 + r) * row_bytes + (c8 / 4) * 34;
+    const float d = __half2float(__ushort_as_half(*(const uint16_t*) b));
+    const uint16_t* q = (const uint16_t*) (b + 2 + (c8 % 4) * 8);
+    uint32_t h[4];
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        const uint16_t w = q[k];
+        h[k] = (uint32_t) f2bf((float) (int8_t) (w & 0xff) * d) | ((uint32_t) f2bf((float) (int8_t) (w >> 8) * d) << 16);
+    }
+    out[i] = make_uint4(h[0], h[1], h[2], h[3]);
+}
+
 // Q4_K / Q5_K / Q6_K -> f16 the same way: 8 values (a quarter of one 32-value group) a thread, one 16-byte store; the
 // expressions are group32's, value for value.  (The prompt path's KDA/DSA projections are Q5_K: ~2 s of a 2.6k prompt
 // per GPU went to the generic kernel; a Q4_K attention cost 13-19% of prefill there.)
@@ -308,6 +328,14 @@ bool iq_only(int t) { return t == 16 || t == 17 || t == 18 || t == 21 || t == 22
 
 void dequant_bf16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, uint16_t* out,
                   void* stream) {
+    if (ggml_type == 8 && cols % 32 == 0 && rows > 0 && ((uintptr_t) out & 15u) == 0 && ((uintptr_t) blocks & 1u) == 0) {
+        const int64_t runs = cols / 8, total = rows * runs;
+        dequant_q8_0_bf16_kernel<<<(unsigned) ((total + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+            (const uint8_t*) blocks, cols / 32 * 34, row0, rows, runs, reinterpret_cast<uint4*>(out));
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) { std::fprintf(stderr, "dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        return;
+    }
     launch<uint16_t>(ggml_type, blocks, row0, rows, cols, out, stream);
 }
 

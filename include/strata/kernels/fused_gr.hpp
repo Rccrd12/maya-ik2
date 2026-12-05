@@ -12,7 +12,7 @@
 //   fused_gr_up   : R <- R' in place for this block's columns (when `apply`)
 //                   mixed[d] = mean_c  xn[c,d] * sigmoid(w_up[c*n_embd + d] . lo)
 //
-// FP32 activations and BF16 weights, like the native MMVF contract; the summation order differs from it (G-C
+// FP32 activations and BF16 (or the GGUF's own Q8_0, `q8`) weights, like the native MMVF contract; the summation order differs from it (G-C
 // judges the result).  Geometry: hc 4 and (n_embd, hc_lr) = (2560, 320) for Qwen3.8-Flash-Next or (2048, 256) for
 // Qwen4 35B-A3B, carried in the arguments (`fused_gr_supported` says which).  `inj_prev` and `inject_out`
 // must be different buffers (every block reads the former while one block writes the latter).
@@ -39,6 +39,10 @@ struct FusedGrArgs {
     float* mixed = nullptr;            ///< n_embd
     int n_embd = 2560;                 ///< the model's width: 2560 (Qwen3.8-Flash-Next) or 2048 (Qwen4 35B-A3B)
     int hc_lr = 320;                   ///< the hyper-connection rank: 320 or 256, with n_embd
+    /// The three weights are the GGUF's native Q8_0 blocks (34 bytes per 32 weights, row by row, the same
+    /// [rows][cols] orientation) instead of bf16 - MANTISSA_HC_NATIVE=1, served by NativeDense.  `w_inject`
+    /// follows it too (the final mixer's null inject is unaffected).
+    bool q8 = false;
 };
 
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr);

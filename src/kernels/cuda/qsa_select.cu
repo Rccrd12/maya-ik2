@@ -50,6 +50,49 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const fl
     }
 }
 
+// The same scores for up to SCORE_MULTI queries (a verify window, a decode step): each pooled key is read ONCE
+// and scored against every query, instead of once per query (grid.y).  At long contexts the pooled keys are the
+// biggest read of the select step (n_kv * 128 bytes per QSA layer, per query: 16 MB at 128K), so a window of 2
+// read them twice.  Each query's arithmetic is the warp kernel's, term by term: the scores are bitwise the same.
+constexpr int SCORE_MULTI = 8;
+__global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_multi_kernel(const float* __restrict__ pooled,
+                                                                              const float* __restrict__ dead,
+                                                                              const float* __restrict__ q_idx,
+                                                                              const int32_t* __restrict__ steps, int nq,
+                                                                              int64_t max_blocks, float* __restrict__ out) {
+    const int64_t b = (int64_t) blockIdx.x * SCORE_WARPS + (threadIdx.x >> 5);
+    if (b >= max_blocks) return;
+    const int lane = threadIdx.x & 31;
+    int64_t reach = -1;                                // the largest n_bid of the queries: blocks past it are no one's
+    for (int qi = 0; qi < nq; ++qi) {
+        const int64_t nb = steps[(int64_t) qi * kStepCount + kStepNBid];
+        reach = nb > reach ? nb : reach;
+    }
+    if (b > reach) return;
+    const float4 kp = b < reach ? *reinterpret_cast<const float4*>(pooled + b * IDX_DIM + lane * 4)
+                                : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    for (int qi = 0; qi < nq; ++qi) {
+        const int32_t* st = steps + (int64_t) qi * kStepCount;
+        const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid];
+        if (b > n_bid) continue;
+        const float4 k4 = b == n_bid ? *reinterpret_cast<const float4*>(dead + lane * 4) : kp;
+        const float* q = q_idx + (int64_t) qi * IDX_HEADS * IDX_DIM + lane * 4;
+        float score = 0.0f;
+#pragma unroll
+        for (int h = 0; h < IDX_HEADS; ++h) {
+            const float4 q4 = *reinterpret_cast<const float4*>(q + h * IDX_DIM);
+            float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_sync(0xffffffffu, d, o);
+            score += d > 0.0f ? d : 0.0f;
+        }
+        if (lane == 0) {
+            if (b == n_bid && n_kv % R != 0) score += 1e9f;
+            out[qi * max_blocks + b] = score;
+        }
+    }
+}
+
 __global__ void __launch_bounds__(TOPK_T) block_topk_kernel(const float* __restrict__ scores,
                                                             const int32_t* __restrict__ steps, int64_t max_blocks,
                                                             int64_t cap, int32_t* __restrict__ ids) {
@@ -438,9 +481,15 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
     }
     // a block past a query's n_bid returns at once: the grid need only reach the batch's largest n_bid (C-1)
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
-    const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
-    block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, dead, q_idx, steps, max_blocks,
-                                                                              scores);
+    static const bool per_query = std::getenv("MANTISSA_QSA_SCORES_PER_QUERY") != nullptr;   // the old grid, for A/B
+    if (nq <= SCORE_MULTI && !per_query) {
+        block_scores_multi_kernel<<<(unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), SCORE_WARPS * 32, 0,
+                                    (cudaStream_t) stream>>>(pooled, dead, q_idx, steps, (int) nq, max_blocks, scores);
+    } else {
+        const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
+        block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, dead, q_idx, steps,
+                                                                                  max_blocks, scores);
+    }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }

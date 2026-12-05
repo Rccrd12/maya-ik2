@@ -973,6 +973,15 @@ bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, 
     return true;
 }
 
+// The hyper-connection weights: the pack's BF16 copy, or (MANTISSA_HC_NATIVE) the GGUF's Q8_0 blocks dequantized to
+// BF16 per chunk - the same BF16 values `iq_pack.py --compat-bf16` writes, so either way the product is the same.
+bool hc_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
+             std::string& err) {
+    if (!core::hc_q8(w)) return bf16_proj(gm, w, X, Y, T, name, err);
+    gm.native_bf16(X, w->native_type, w->native_data, Y, T, w->ne1 > 0 ? w->ne1 : 1, w->ne0);
+    return true;
+}
+
 }  // namespace
 
 namespace {
@@ -1383,10 +1392,10 @@ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& e
                 if (gr_unfused()) gr_norm(m.R, (const float*) wn->data, EPS, m.xn, m.xn16, T, m.cs);
                 else if (!normed) gr_norm_rs(m.R, (const float*) wn->data, EPS, m.grs, m.xn16, T, m.cs);
                 normed = false;
-                if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err)) return false;
+                if (!hc_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err)) return false;
                 gr_silu(m.lo, m.lo16, T, m.cs);
-                if (!bf16_proj(m.gemm, wu, m.lo16, m.gated, T, su, err)) return false;
-                if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err)) return false;
+                if (!hc_proj(m.gemm, wu, m.lo16, m.gated, T, su, err)) return false;
+                if (!hc_proj(m.gemm, wi, m.xn16, m.inj, T, si, err)) return false;
                 if (gr_unfused()) gr_mix(m.xn, m.gated, m.mixed, m.mixed_bf, T, m.cs, m.mixed_h);
                 else gr_mix_r(m.R, m.grs, (const float*) wn->data, m.gated, m.mixed, m.mixed_bf, T, m.cs, m.mixed_h);
                 if (half == 0 && df_taps_ != nullptr)   // --dflash2: the chunk's last rows of a target layer's tap

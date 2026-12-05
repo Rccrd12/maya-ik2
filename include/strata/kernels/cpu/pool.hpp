@@ -174,6 +174,13 @@ private:
     /// The host's waits, bounded by `kStall`.
     void wait_parked(const char* what);
     void wait_done(int n);
+    /// MANTISSA_POOL_TAIL: account one phase (published at `t_pub`, done at `t_end`, steady-clock ns).
+    void tail_note(int n, int64_t t_pub, int64_t t_end);
+    static constexpr int kTraceMax = 512;
+    int64_t tr_start_[kTraceMax] = {}, tr_end_[kTraceMax] = {};
+    int tr_who_[kTraceMax] = {};
+    long long tr_hist_[7] = {}, tr_kind_[3] = {}, tr_thread_[64] = {}, tr_phases_ = 0;
+    double tr_sum_us_ = 0.0, tr_kind_us_[3] = {};
     /// Bump `epoch_`, and wake the workers that went to sleep.  Every publish goes through here.
     void publish();
 

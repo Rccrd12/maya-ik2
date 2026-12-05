@@ -8,6 +8,11 @@
 namespace strata::core {
 class WeightTable;
 
+/// The hyper-connection weights from the GGUF's Q8_0 blocks (on by default, MANTISSA_HC_NATIVE=0 turns it off) need
+/// the fused hyper-connection read. A program whose mode runs without it calls this with false BEFORE
+/// `served_names` and `load`, so the pack's BF16 copy is loaded and served instead.
+void native_dense_set_hc(bool allowed);
+
 // Experimental GDN/QSA/shared-expert projection overrides. Upload unchanged native GGUF
 // blocks once, then attach them to the matching canonical WeightRef. Unsupported
 // types retain their canonical paths. Owns one Q8_1 scratch vector shared by all
