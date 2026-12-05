@@ -2,7 +2,8 @@
 // Mantissa's build of it (serve/web/text.js). Left out: Lumo's own cards
 // (```lumo-steps and the rest) and its Rust bridge, which Mantissa doesn't
 // have; changed: a link opens in a new tab, a task list is .md-tasks, an
-// image line a link (.md-image-link), an unclosed fence is marked open.
+// image line a link (.md-image-link), an unclosed fence is marked open, a
+// table keeps its rule's alignment (align, only when the rule has a colon).
 //
 // Markdown in the chat's answers (src/views/markdown.ts): blocks are parsed
 // line by line, inline syntax is parsed to a tree, and rendering
@@ -263,7 +264,7 @@ test("a web link opens in a new tab; anything else is plain text", () => {
 test("a table: header, rows and pipes escaped in cells; a lone pipe line stays text", () => {
   assert.deepEqual(parseMarkdown("Intro\n| A | B |\n|---|:-:|\n| 1 | `x` \\| y |\n| 2 |\nafter"), [
     { kind: "paragraph", text: "Intro" },
-    { kind: "table", head: ["A", "B"], rows: [["1", "`x` | y"], ["2"]] },
+    { kind: "table", head: ["A", "B"], rows: [["1", "`x` | y"], ["2"]], align: ["", "center"] },
     { kind: "paragraph", text: "after" },
   ]);
   assert.deepEqual(parseMarkdown("| not a table"), [{ kind: "paragraph", text: "| not a table" }]);
@@ -275,6 +276,13 @@ test("a table: header, rows and pipes escaped in cells; a lone pipe line stays t
   // Short rows are filled out to the table's width.
   assert.equal(table.find("TD").length, 4);
   assert.equal(table.find("STRONG").length, 1);
+  // Mantissa: a wide table stays a table (cards only on a narrow screen), its figures aligned as the rule says.
+  const wide = document.createElement("div");
+  renderMarkdown(wide, "| A | B | C | D | E |\n|---|---:|---:|:-:|---|\n| x | 1 | 2 | 3 | y |");
+  assert.ok(wide.querySelector(".md-table"));
+  assert.equal(wide.querySelector(".md-rows"), null);
+  assert.equal(wide.find("TD")[1].className, "md-right");
+  assert.equal(wide.find("TD")[3].className, "md-center");
 });
 
 // ── Rich cards (views/rich) ──────────────────────────────────────────────────

@@ -4,7 +4,8 @@
 .turbo {
   --turbo-a: #ff9a3c; --turbo-b: #ff5a1f; --turbo-core: #ffd36b;
   position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px 0 10px;
-  border-radius: var(--st-r-pill); border: 1px solid transparent; background: var(--st-fill); color: var(--st-ink-soft);
+  border-radius: var(--mt-r-ctl, 8px); border: 1px solid var(--mt-ctl-bd, transparent); background: var(--st-fill); box-shadow: var(--mt-ctl-hi, none);
+  color: var(--st-ink-soft);   /* (a control of the instrument, as the buttons beside it: not a pill) */
   font: inherit; font-size: var(--st-fs-sm); font-weight: 600; cursor: pointer;
   transition: background var(--st-dur) var(--st-ease), border-color var(--st-dur) var(--st-ease), color var(--st-dur) var(--st-ease), box-shadow var(--st-dur) var(--st-ease);
 }

@@ -1,7 +1,8 @@
 """The dashboard's About > Updates: is a newer Mantissa release out, and updating this folder to it.
 
-The check asks GitHub for the latest release of the repository this folder was cloned from (git's origin; else
-Rccrd12/mantissa) - only when the dashboard asks, at most every six hours (MANTISSA_UPDATE_CHECK=0 turns it off).
+The check asks GitHub for the latest release of Mantissa's repository when a git remote of this folder points at it,
+else of the one it was cloned from (git's origin; else Rccrd12/mantissa) - only when the dashboard asks, at most every
+six hours (MANTISSA_UPDATE_CHECK=0 turns it off).  A repository with no published release is said as such.
 Updating fast-forwards the git checkout to that release's tag, then the server ends with UPDATE_EXIT: mantissa.sh /
 START-MANTISSA.bat (mantissa.py) start Mantissa again, which compiles what changed in the engine and loads the model.  A folder
 that can't do that (no git, local changes, a server started some other way) gets the reason and the steps by hand."""
@@ -11,6 +12,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -39,14 +41,37 @@ def last_line(text: str) -> str:
     return lines[-1] if lines else "no output"
 
 
-def origin_repo(root=ROOT) -> str:
-    """owner/name of the GitHub repository this folder was cloned from (a fork checks its own releases)."""
+# Mantissa's own repository, under its name and its earlier one (GitHub sends the old name's requests on to the new)
+OWN = {REPO.lower(), "rccrd12/maya-inkling-mini"}
+
+
+def release_remote(root=ROOT) -> tuple:
+    """(remote, owner/name): the git remote whose GitHub releases this folder checks and updates from.  Mantissa's own
+    when any remote points at it (a clone of the project it came from keeps that one as "origin" and Mantissa's as
+    another remote), else the one it was cloned from (a fork checks its own releases); ("origin", REPO) when git can't
+    say."""
     try:
-        r = git(root, "remote", "get-url", "origin", timeout=10)
+        r = git(root, "remote", "-v", timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return REPO
-    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", r.stdout.strip())
-    return m.group(1) if r.returncode == 0 and m else REPO
+        return "origin", REPO
+    if r.returncode != 0:
+        return "origin", REPO
+    found = {}
+    for ln in r.stdout.splitlines():
+        parts = ln.split()
+        m = len(parts) >= 2 and re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", parts[1])
+        if m:
+            found.setdefault(parts[0], m.group(1))
+    own = [n for n, v in found.items() if v.lower() in OWN]
+    if own:
+        name = "origin" if "origin" in own else own[0]
+        return name, REPO
+    return ("origin", found["origin"]) if "origin" in found else ("origin", REPO)
+
+
+def origin_repo(root=ROOT) -> str:
+    """owner/name of the GitHub repository whose releases this folder checks (release_remote)."""
+    return release_remote(root)[1]
 
 
 def summary(notes: str) -> str:
@@ -67,6 +92,8 @@ class Updater:
         self.checked = 0.0
         self.next_check = 0.0
         self.error = None
+        self.remote = "origin"             # the git remote the update fetches from (release_remote)
+        self.none = None                   # the repository (owner/name) when GitHub has no published release of it
         self.state = None                  # {"state": "updating" | "failed", "to", "started", "error"}
         self.thread = None
 
@@ -82,7 +109,8 @@ class Updater:
         return self.info()
 
     def _fetch_latest(self):
-        repo = origin_repo(self.root) if (self.root / ".git").exists() else REPO
+        remote, repo = release_remote(self.root) if (self.root / ".git").exists() else ("origin", REPO)
+        self.remote = remote
         req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
                                      headers={"Accept": "application/vnd.github+json",
                                               "User-Agent": f"mantissa/{self.current or '?'}"})
@@ -95,7 +123,17 @@ class Updater:
             self.latest = {"version": tag.lstrip("v"), "tag": tag, "url": rel.get("html_url"),
                            "summary": summary(rel.get("body") or ""), "published": rel.get("published_at"),
                            "repo": repo}
-            self.error = None
+            self.error, self.none = None, None
+            self.checked = time.time()
+            self.next_check = self.checked + CHECK_EVERY
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                self.error = f"GitHub answered {e.code} ({e.reason})"
+                self.next_check = time.time() + RETRY_AFTER
+                return
+            # GitHub answered, and the repository has no published release (none yet, or drafts only): nothing to
+            # compare with - not a failure to reach it
+            self.latest, self.error, self.none = None, None, repo
             self.checked = time.time()
             self.next_check = self.checked + CHECK_EVERY
         except (OSError, ValueError) as e:              # offline, GitHub's rate limit, a proxy: say so, ask later
@@ -128,7 +166,7 @@ class Updater:
         why = self.blocker() if newer else None
         state = dict(self.state) if self.state else None
         return {"current": self.current, "enabled": self.enabled(), "latest": self.latest, "newer": newer,
-                "checked": self.checked or None, "error": self.error, "can_update": newer and why is None,
+                "checked": self.checked or None, "error": self.error, "none_published": self.none, "can_update": newer and why is None,
                 "blocker": why, "state": state,
                 "by_hand": ("git pull, then start Mantissa again (./setup.sh or START-MANTISSA.bat)" if (self.root / ".git").exists()
                             else "download the new release from GitHub into a new folder")}
@@ -158,7 +196,7 @@ class Updater:
             before = None
             try:
                 before = git(self.root, "rev-parse", "HEAD", timeout=20).stdout.strip()
-                r = git(self.root, "fetch", "--tags", "origin", timeout=600)
+                r = git(self.root, "fetch", "--tags", self.remote, timeout=600)
                 if r.returncode:
                     raise RuntimeError(f"git fetch failed: {last_line(r.stderr)}")
                 r = git(self.root, "merge", "--ff-only", f"refs/tags/{tag}", timeout=120)

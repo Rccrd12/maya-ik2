@@ -2,7 +2,7 @@
 // the toasts, the model's logo and the thinking speedometer.
 import {html, useEffect, useLayoutEffect, useRef, useState} from "./preact.js";
 import {SPRITE, ctxfmt, modelLogo} from "./lib.js";
-import {S, closeDialog, dismissToast} from "./state.js";
+import {LEVELS, S, closeDialog, dismissToast} from "./state.js";
 
 export const Icon = ({name, sm, lg, cls = ""}) => html`
   <svg class=${`st-icon${sm ? " st-icon--sm" : ""}${lg ? " st-icon--lg" : ""}${cls ? " " + cls : ""}`} aria-hidden="true">
@@ -24,14 +24,19 @@ export function ModelLogo({model, size = 32, cls = ""}) {
         : html`<${Icon} name="cpu" sm/>`}</span>`;
 }
 
-// the thinking level as a speedometer: its needle points further right the longer the model thinks
-const NEEDLE = {none: -70, auto: -47, low: -25, medium: 0, high: 25, xhigh: 47, max: 70};
-export const Gauge = ({level, cls = ""}) => html`
-  <svg class=${`gauge ${cls}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"
-    stroke-linejoin="round" aria-hidden="true"><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
-    <path d="M12 14V8.5" transform=${`rotate(${NEEDLE[level] ?? 25} 12 14)`}/></svg>`;
+// the thinking level as a speedometer: its arc fills up to the level set, among the model's own (Off: empty, its longest:
+// full), and its needle points there
+export function Gauge({level, cls = ""}) {
+  const n = LEVELS.length, i = LEVELS.findIndex((l) => l.id === level), f = i < 0 || n < 2 ? 0.5 : i / (n - 1);
+  return html`<svg class=${`gauge ${cls}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"
+    stroke-linejoin="round" aria-hidden="true"><path class="gauge__track" d="M3.34 19a10 10 0 1 1 17.32 0"/>
+    ${f > 0 ? html`<path class="gauge__fill" d="M3.34 19a10 10 0 1 1 17.32 0" pathLength="100" stroke-dasharray=${`${(f * 100).toFixed(1)} 100`}/>` : null}
+    <path class="gauge__needle" d="M12 14V7.5" transform=${`rotate(${(240 * f - 120).toFixed(1)} 12 14)`}/>
+    <circle class="gauge__hub" cx="12" cy="14" r="1.7"/></svg>`;
+}
 
-export const Kbd = ({k}) => html`<kbd class="kbd">${k}</kbd>`;
+// a shortcut as keycaps: "Ctrl ⇧ O" is three keys, a <kbd> each inside the combination's <kbd> (as HTML nests them)
+export const Kbd = ({k}) => html`<kbd class="kbd">${String(k).split(" ").filter(Boolean).map((x) => html`<kbd>${x}</kbd>`)}</kbd>`;
 
 // ------------------------------------------------------------------ closing a popup: a click outside it, or Escape
 export function useDismiss(open, close, ...refs) {
@@ -63,8 +68,9 @@ export function menuKeys(e) {
   if (n) { e.preventDefault(); n.focus(); }
 }
 // a menu opened from a button, placed on the screen itself (a scrolling list or a dialog never cuts it off): below its
-// button, or above when there is more room there; focus goes to its first item
-export function Menu({open, onClose, anchor, cls = "", label, children, align = "right", width}) {
+// button, or above when there is more room there (prefer="up": above whenever it fits, as a message box's menus); focus
+// goes to its first item
+export function Menu({open, onClose, anchor, cls = "", label, children, align = "right", width, prefer}) {
   const ref = useRef(null);
   const [pos, setPos] = useState(null);
   useDismiss(open, onClose, ref, anchor);
@@ -75,7 +81,7 @@ export function Menu({open, onClose, anchor, cls = "", label, children, align = 
       const a = anchor.current.getBoundingClientRect(), m = ref.current;
       const w = m.offsetWidth, h = m.scrollHeight;
       const below = innerHeight - a.bottom - 12, above = a.top - 12;
-      const up = below < Math.min(h, 360) && above > below;
+      const up = prefer === "up" ? above >= Math.min(h, 360) || above > below : below < Math.min(h, 360) && above > below;
       const left = Math.max(8, Math.min(align === "left" ? a.left : a.right - w, innerWidth - w - 8));
       setPos({left, up, y: up ? innerHeight - a.top + 4 : a.bottom + 4, max: Math.max(160, (up ? above : below) - 4)});
     };
@@ -126,19 +132,35 @@ export function Seg({options, value, onChange, label, cls = ""}) {
     ${options.map((o) => html`<button type="button" role="radio" aria-checked=${String(o.id === value)} title=${o.title}
       tabIndex=${o.id === value || (none && o === options[0]) ? 0 : -1} onClick=${() => onChange(o.id)}>${o.label}</button>`)}</div>`;
 }
-// the Context size slider (Settings > Chat defaults, and each model's Engine settings on the Models page): one stop per size in
-// `stops` (server.js' ctxStopsIn), the size picked and "now" when it is the one the model has, the range's ends, and
-// `hint` (server.js' ctxHint) under it.  `label`: the name beside the size (empty where the row around it names it).
-export const CtxSlider = ({id, label = "Context size", value, now, stops, disabled, hint, onChange}) => html`<div class="ctx-slider">
-  <label for=${id} class="set-split"><span>${label}</span><b class="num">${ctxfmt(value)} tokens${value === now ? " · now" : ""}</b></label>
-  <input id=${id} type="range" class="range" min="0" max=${stops.length - 1} step="1" disabled=${disabled} aria-label="Context size"
-    aria-valuetext=${`${ctxfmt(value)} tokens`} value=${Math.max(0, stops.indexOf(value))} onInput=${(ev) => onChange(stops[+ev.target.value])}/>
-  <span class="set-split set-split--muted"><span>${ctxfmt(stops[0])}</span><span>${ctxfmt(stops[stops.length - 1])}</span></span>
-  ${hint ? html`<span class="set-row__sub">${hint}</span>` : null}</div>`;
+// the Context size slider (Settings > Chat defaults, and each model's Engine settings on the Models page): one stop per size
+// in `stops` (server.js' ctxStopsIn), each with a tick and its size under the track (the size running now in the ink, its
+// tick coral; with many stops on a narrow slider, every other name and those beside the ends, the size now and the size
+// picked give way), the
+// size picked in large figures on the right, "now" when it is the one the model has.  `label`: the name beside it (empty
+// where the row around it names it), `sub` a line under the name; `hint` (server.js' ctxHint) under the track - a measured
+// cost ("≈ 2.1 GB of GPU memory ...") as a chip.  The track is filled to the thumb (--p, settings.css' .set-range).
+export function CtxSlider({id, label = "Context size", sub, value, now, stops, disabled, hint, onChange}) {
+  const n = stops.length, i = Math.max(0, stops.indexOf(value)), at = (j) => (n > 1 ? j / (n - 1) : 0);
+  const keep = [0, n - 1, stops.indexOf(now), i], near = (j) => keep.some((k) => k >= 0 && Math.abs(k - j) === 1);
+  const minor = (s, j) => n > 6 && !keep.includes(j) && (j % 2 === 1 || near(j));
+  return html`<div class=${`ctx-slider${label ? "" : " ctx-slider--bare"}`}>
+  <div class="ctx-slider__top"><span class="ctx-slider__text">
+      ${label ? html`<label for=${id} class="ctx-slider__label">${label}</label>` : null}
+      ${sub ? html`<span class="ctx-slider__sub">${sub}</span>` : null}</span>
+    <span class="ctx-slider__big" aria-hidden="true"><b class="num">${ctxfmt(value)}</b><span>tokens${value === now ? " · now" : ""}</span></span></div>
+  <span class="ctx-slider__rail">
+    <input id=${id} type="range" class="range set-range" min="0" max=${n - 1} step="1" disabled=${disabled} aria-label="Context size"
+      aria-valuetext=${`${ctxfmt(value)} tokens`} value=${i} style=${`--p:${at(i)}`} onInput=${(ev) => onChange(stops[+ev.target.value])}/>
+    <span class="ctx-slider__stops" aria-hidden="true">${stops.map((s, j) => html`<span style=${`--at:${at(j)}`}
+      class=${`ctx-slider__stop${s === now ? " is-now" : ""}${s === value ? " is-on" : ""}${minor(s, j) ? " is-minor" : ""}`}>${ctxfmt(s)}</span>`)}</span></span>
+  ${hint ? (/^≈/.test(hint) ? html`<span class="ctx-slider__chip"><${Icon} name=${/ RAM /.test(hint) ? "memory" : "gpu"} sm/>${hint}</span>`
+                            : html`<span class="ctx-slider__hint">${hint}</span>`) : null}</div>`;
+}
 
 // ------------------------------------------------------------------ the dialog (confirmations, a text to type, the preview)
+// (a[href], not [href]: every icon's <use href> matched it, so the first "focusable" was an icon and Shift+Tab left the dialog)
 function focusables(root) {
-  return [...root.querySelectorAll('button, [href], input, select, textarea, iframe, [tabindex]:not([tabindex="-1"])')]
+  return [...root.querySelectorAll('button, a[href], input, select, textarea, iframe, [tabindex]:not([tabindex="-1"])')]
     .filter((e) => !e.disabled && !e.hidden && e.offsetParent !== null);
 }
 export function trapTab(e, root) {

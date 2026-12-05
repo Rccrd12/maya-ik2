@@ -36,8 +36,9 @@
 
 .md-rule { width: 100%; border: 0; border-top: 1px solid var(--st-line); }
 
-.md-code { font-family: var(--st-font-mono); font-size: .875em; padding: 1px 6px; border-radius: var(--st-r-xs);
-           background: var(--st-surface-2); border: 1px solid var(--st-line); }
+/* inline code: a light fill, no frame - it sits in the sentence */
+.md-code { font-family: var(--st-font-mono); font-size: .86em; padding: 2px 6px; border-radius: var(--mt-r-chip, 7px);
+           background: var(--st-surface-2); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .md-link { color: var(--st-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .md-link:hover { text-decoration-thickness: 2px; }
 
@@ -58,6 +59,8 @@
                              overflow-wrap: break-word; min-width: 64px; max-width: 320px; }
 .md-table th { font-weight: 600; color: var(--st-ink); background: var(--st-surface-2); white-space: nowrap; }
 .md-table tbody tr:last-child td { border-bottom: 0; }
+.md-table .md-right { text-align: end; font-variant-numeric: tabular-nums; }
+.md-table .md-center { text-align: center; }
 .md-table tbody tr:hover td { background: color-mix(in srgb, var(--st-surface-2) 50%, transparent); }
 /* too many columns for the chat: row by row, its first cell a title */
 .md-rows { display: flex; flex-direction: column; border: 1px solid var(--st-line); border-radius: var(--st-r-lg); white-space: normal; }

@@ -2040,6 +2040,20 @@ function setCodeBlock(fn) {
 function codeBlockOf(lang, code, complete) {
   return drawer ? drawer(lang, code, complete) : null;
 }
+function narrowTables() {
+  return typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
+}
+function tableAlign(rule) {
+  if (!rule.includes(":")) return null;
+  return rule.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => {
+    const s = c.trim(), l = s.startsWith(":"), r = s.endsWith(":");
+    return l && r ? "center" : r ? "right" : "";
+  });
+}
+function alignCell(el, align) {
+  if (align) el.className = `md-${align}`;
+  return el;
+}
 
 // serve/text/lumo/views/scan.ts
 var MARK_BASE = 57344;
@@ -2489,10 +2503,10 @@ function parseMarkdown(input, partial = false) {
       continue;
     }
     if (tableAt(lines, i)) {
-      const head = tableCells(line);
+      const head = tableCells(line), align = tableAlign(lines[i + 1]);
       const rows = [];
       for (i += 2; i < lines.length && isTableRow(lines[i].trim()); i++) rows.push(tableCells(lines[i]));
-      blocks.push({ kind: "table", head, rows });
+      blocks.push({ kind: "table", head, rows, ...align ? { align } : {} });
       continue;
     }
     const stripped = line.trim();
@@ -2792,7 +2806,7 @@ function render(block, pass) {
         return el;
       };
       const width = Math.max(block.head.length, ...block.rows.map((r) => r.length));
-      if (width > WIDE_TABLE) {
+      if (width > WIDE_TABLE && narrowTables()) {
         return h(
           "div",
           { class: "md-rows" },
@@ -2812,7 +2826,7 @@ function render(block, pass) {
           })
         );
       }
-      const row = (tag, cells) => h("tr", {}, ...Array.from({ length: width }, (_, n) => cell(tag, cells[n] ?? "")));
+      const row = (tag, cells) => h("tr", {}, ...Array.from({ length: width }, (_, n) => alignCell(cell(tag, cells[n] ?? ""), block.align?.[n])));
       return h(
         "div",
         { class: "md-table" },

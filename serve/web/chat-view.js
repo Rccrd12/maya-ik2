@@ -1,13 +1,14 @@
 // serve/web/chat-view.js - the chat: its header (the model menu, the context meter, the chat's ⋯ menu), the messages
 // (an answer is painted in place while it streams), the message box with its thinking speedometer, and a new chat's
-// greeting: the model that answers it and ideas to start from.
+// greeting: the box with the model that answers it on top, and ideas to start from.
 import {Component, html, useEffect, useLayoutEffect, useRef, useState} from "./preact.js";
-import {SPRITE, coarse, ctxfmt, esc, fmt, isPhone, modelName, timeStr, tokfmt} from "./lib.js";
-import {LEVELS, P, PRESET_NAMES, S, copyText, emit, presetOf, savePrefs, thinkPill, thinkTitles} from "./state.js";
+import {SPRITE, coarse, ctxfmt, esc, fmt, here, isPhone, modelName, remote, timeStr, tokfmt} from "./lib.js";
+import {DEFAULTS, LEVELS, P, PRESET_NAMES, S, copyText, emit, presetOf, savePrefs, thinkPill, thinkTitles} from "./state.js";
 import {mcpOn} from "./server.js";
 import {addFiles, cancelEdit, chatView, ctxMeter, editMessage, focusInput, newChat, painters,
-        regenerate, removeAttachment, scrollDown, send, setThinking, stopAnswer, thinkingOf, updateCtxMeter} from "./chats.js";
+        regenerate, removeAttachment, resumePending, scrollDown, send, setThinking, stopAnswer, thinkingOf, updateCtxMeter} from "./chats.js";
 import {markdown, onCodeClick, patchHtml, streamingMarkdown} from "./md.js";
+import {errorHtml, inTrace, paintTrace, secondsText, toolHtml, traceClick} from "./trace.js";
 import {ChatMenuItems, openSettings, setSide, showView, status, usd} from "./sidebar.js";
 import {MS, loadModels} from "./models.js";
 import {CODING_IDEAS} from "./turbo-core.js";
@@ -19,34 +20,55 @@ function MeterRing({c}) {
   return html`<svg class="meter__ring" viewBox="0 0 20 20" aria-hidden="true"><circle class="meter__track" cx="10" cy="10" r="8"/>
     <circle class="meter__fill" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray=${`${pct.toFixed(1)} 100`}/></svg>`;
 }
-function Meter() {
-  const c = ctxMeter();
-  if (!c) return null;
-  return html`<span class=${`meter${c.level ? ` meter--${c.level}` : ""}`} title=${c.title} role="img" aria-label=${c.title}>
-    <${MeterRing} c=${c}/>${c.approx ? "≈" : ""}${tokfmt(c.tokens)} / ${ctxfmt(c.max)}</span>`;
+// (the size a tone lower: "1.0K / 32K", the tokens are what moves)
+function Meter({c}) {
+  return html`<span class=${`meter num${c.level ? ` meter--${c.level}` : ""}`} title=${c.title} role="img" aria-label=${c.title}>
+    <${MeterRing} c=${c}/>${c.approx ? "≈" : ""}${tokfmt(c.tokens)}<small>/ ${ctxfmt(c.max)}</small></span>`;
 }
 
+// the model's state as a badge: Ready (idle and connected), else what it is doing (the sidebar's words: status())
+function modelState() {
+  const st = status(true);
+  return {ready: st.word === "Ready", text: st.text, tone: st.tone};
+}
+const StateBadge = ({s}) => html`<span class=${`badge badge--${s.tone}`}><i class="badge__dot"></i>${s.text}</span>`;
+// the last answer's speed, when this model has written one since the server started (null before: never a made-up one)
+function lastSpeed() {
+  const last = S.metrics && (S.metrics.requests || [])[0];
+  return last && last.decode_tok_s ? last.decode_tok_s : null;
+}
+
+// the model menu: the model and its state, four numbers (the context used, the last answer's speed, the thinking level,
+// images), then its settings and the Models page
 function ModelMenu({open, close, anchor}) {
-  const h = S.health, preset = presetOf(P), c = ctxMeter();
-  useEffect(() => { if (open && !MS.data) loadModels(); }, [open]);   // (the Models row says how many are set up)
+  const h = S.health, preset = presetOf(P), c = ctxMeter(), tok = lastSpeed();
+  const lv = LEVELS.find((l) => l.id === thinkingOf());
+  useEffect(() => { if (open && !MS.data) loadModels(); }, [open]);   // (the Switch model row says how many are set up)
   const go = (s) => () => { close(); openSettings(s); };
-  return html`<${Menu} open=${open} onClose=${close} anchor=${anchor} label="Model" align="left" cls="model-menu" width=${340}>
-    <div class="model-menu__card"><${ModelLogo} model=${h.model} size=${36}/>
-      <span><b>${modelName(h.model, !!h.model_label)}</b><span>${h.model_label || h.model} · on this machine${h.version ? ` · v${h.version}` : ""}</span></span></div>
-    <${MenuSep}/>
-    ${c && isPhone() ? html`<div class="model-menu__meter"><${MeterRing} c=${c}/><span>${c.why}: ${c.approx ? "≈" : ""}${fmt(c.tokens)} of ${fmt(c.max)} tokens</span></div>` : null}
-    <button type="button" role="menuitem" class="menu__item" onClick=${go("model")}><span class="menu__label">Context size</span>
-      <span class="menu__sub">${h.max_context ? ctxfmt(h.max_context) : "–"}</span><${Icon} name="chevron" sm cls="chev is-closed"/></button>
-    <button type="button" role="menuitem" class="menu__item" onClick=${go("chat")}><span class="menu__label">Sampling</span>
-      <span class="menu__sub">${preset ? PRESET_NAMES[preset] : "Custom"}</span><${Icon} name="chevron" sm cls="chev is-closed"/></button>
-    <${MenuSep}/>
-    <button type="button" role="menuitem" class="menu__item" onClick=${() => { close(); showView("models"); }}>
-      <span class="menu__label">Models</span><span class="menu__sub">${MS.data ? `${MS.data.models.length} set up` : "Switch, settings"}</span>
-      <${Icon} name="chevron" sm cls="chev is-closed"/></button>
+  const row = (icon, label, sub, onClick) => html`<button type="button" role="menuitem" class="menu__item" onClick=${onClick}>
+    <${Icon} name=${icon} sm/><span class="menu__label">${label}</span><span class="menu__sub num">${sub}</span>
+    <${Icon} name="chevron-right" sm cls="model-menu__chev"/></button>`;
+  return html`<${Menu} open=${open} onClose=${close} anchor=${anchor} label="Model" align="left" cls="model-menu" width=${372}>
+    <div class="model-menu__card"><${ModelLogo} model=${h.model} size=${44}/>
+      <span><span class="model-menu__name"><b>${modelName(h.model, !!h.model_label)}</b><${StateBadge} s=${modelState()}/></span>
+        <span class="model-menu__sub">${h.model_label || h.model} · ${here("on this machine", "on your PC")}${h.version ? ` · v${h.version}` : ""}</span></span></div>
+    <div class="model-menu__stats num">
+      <div class="stat-tile"><small>Context used</small>${c
+        ? html`<b>${c.approx ? "≈" : ""}${tokfmt(c.tokens)}<span> of ${ctxfmt(c.max)}</span></b>
+               <div class=${`stat-tile__bar${c.level ? ` is-${c.level}` : ""}`}><i style=${`width:${Math.max(c.pct, 2).toFixed(1)}%`}></i></div>`
+        : html`<b>–<span>${h.max_context ? ` of ${ctxfmt(h.max_context)}` : ""}</span></b>`}</div>
+      <div class="stat-tile"><small>Last answer</small><b>${tok ? html`${fmt(tok, 1)}<span> tok/s</span>` : "–"}</b></div>
+      <div class="stat-tile"><small>Thinking</small><b>${lv ? lv.name : "–"}</b></div>
+      <div class="stat-tile"><small>Images</small><b>${h.images ? "On" : "Off"}</b></div>
+    </div>
+    ${row("layers", "Context size", h.max_context ? ctxfmt(h.max_context) : "–", go("model"))}
+    ${row("sliders", "Sampling", preset ? PRESET_NAMES[preset] : "Custom", go("chat"))}
+    ${row("swap", "Switch model", MS.data && MS.data.models.length ? `${MS.data.models.length} set up` : "", () => { close(); showView("models"); })}
   <//>`;
 }
 
-// (empty: a new chat - its model card says which model answers, so no model button or context meter up here)
+// (empty: a new chat - the message box says which model answers, so no model button up here).  The model and its context
+// are one capsule: the context is the model's.
 function Header({empty}) {
   const [model, setModel] = useState(false), [opts, setOpts] = useState(false);
   const mBtn = useRef(null), oBtn = useRef(null);
@@ -60,19 +82,21 @@ function Header({empty}) {
       ${empty ? null : html`<${ModelMenu} open=${model} close=${() => setModel(false)} anchor=${mBtn}/>`}
     </header>`;
   }
+  const c = empty ? null : ctxMeter();
   return html`<header class="chat-head">
     <div class="chat-head__left">
       ${S.sideOpen ? null : html`
         <button type="button" class="icon-btn" aria-label="Open the sidebar" title="Open the sidebar" onClick=${() => setSide(true)}><${Icon} name="panel-left"/></button>
         <button type="button" class="icon-btn" aria-label="New chat" title="New chat" onClick=${newChat}><${Icon} name="new-chat"/></button>`}
-      ${empty ? null : html`<span class="anchor">
-        <button type="button" ref=${mBtn} class=${`model-btn${model ? " is-open" : ""}`} aria-haspopup="menu" aria-expanded=${String(model)}
-          title=${S.health.model} onClick=${() => setModel(!model)}>${name}<${Icon} name="chevron" sm/></button>
+      ${empty ? null : html`<span class="anchor head-cap">
+        <button type="button" ref=${mBtn} class=${`head-cap__model${model ? " is-open" : ""}`} aria-haspopup="menu" aria-expanded=${String(model)}
+          title=${S.health.model} onClick=${() => setModel(!model)}><${ModelLogo} model=${S.health.model} size=${28}/>
+          <span class="head-cap__name">${name}</span><${Icon} name="chevron" sm/></button>
+        ${c ? html`<span class="head-cap__rule" aria-hidden="true"></span><${Meter} c=${c}/>` : null}
         <${ModelMenu} open=${model} close=${() => setModel(false)} anchor=${mBtn}/>
       </span>`}
     </div>
     <div class="chat-head__right">
-      ${empty ? null : html`<${Meter}/>`}
       <span class="anchor">
         <button type="button" ref=${oBtn} class="icon-btn" aria-label="Chat options" title="Chat options" aria-haspopup="menu"
           aria-expanded=${String(opts)} onClick=${() => setOpts(!opts)}><${Icon} name="ellipsis"/></button>
@@ -101,42 +125,26 @@ function UserMsg({m, i}) {
     </div></div>`;
 }
 
-// One MCP tool call in the answer: a compact block (name, state, a one-line preview) that opens to the arguments and the
-// result as the model read it.  Its body is built only while open: a result can be 20,000 characters.
-const TOOL_STATE = {writing: ["badge--info", "Writing"], running: ["badge--accent", "Running"], done: ["", "Done"],
-                    error: ["badge--danger", "Error"], skipped: ["badge--warn", "Not run"]};
-const ico = (name) => `<svg class="st-icon st-icon--sm" aria-hidden="true"><use href="${SPRITE}#i-${name}"/></svg>`;
-function toolHtml(t, k) {
-  const [cls, label] = TOOL_STATE[t.state] || ["", t.state];
-  const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
-  const preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
-  let body = "";
-  if (t.open) {
-    body = `<div class="tool__label">Arguments</div><pre class="tool__pre">${esc(args || "(being written)")}</pre>`;
-    if (t.result != null) {
-      body += `<div class="tool__label">${t.ok ? "Result" : "Error"}${t.chars ? ` · ${fmt(t.chars)} characters` : ""}` +
-              `${t.truncated ? ", cut for the model" : ""}</div><pre class="tool__pre">${esc(t.result)}</pre>`;
-    }
-  }
-  return `<details class="tool" data-tool="${k}" data-state="${esc(t.state)}"${t.open ? " open" : ""}>` +
-    `<summary>${ico("tool")}<span class="tool__name" title="${esc(t.name || "")}">${esc(t.tool || t.name || "tool")}</span>` +
-    (t.server ? `<span class="tool__server">${esc(t.server)}</span>` : "") +
-    `<span class="tool__preview">${esc(preview.slice(0, 200))}</span>` +
-    `<span class="badge ${cls}">${esc(label)}</span>${t.ms != null && t.state !== "skipped" ? `<span class="tool__ms">${fmt(t.ms / 1000, 1)} s</span>` : ""}` +
-    `${ico("chevron")}</summary><div class="tool__body">${body}</div></details>`;
-}
-// the answer's text with the tool blocks where the model called them
+// the answer's text with the tool blocks it called while writing it, where it called them (those it called while it
+// thought are in its reasoning's trace: trace.js)
 function answerHtml(m, streaming) {
-  if (!m.tools || !m.tools.length) return streaming ? streamingMarkdown(m) : markdown(m.text || "");
+  const tools = (m.tools || []).map((t, k) => [t, k]).filter(([t]) => !inTrace(m, t));
+  if (!tools.length) return streaming ? streamingMarkdown(m) : markdown(m.text || "");
   let out = "", pos = 0;
-  m.tools.forEach((t, k) => {
+  for (const [t, k] of tools) {
     const at = Math.min(Math.max(t.at || 0, pos), m.text.length);
     if (at > pos) out += markdown(m.text.slice(pos, at));
     pos = at;
-    out += toolHtml(t, k);
-  });
+    out += `<div class="tool-solo">${toolHtml(t, k)}</div>`;
+  }
   return out + markdown(m.text.slice(pos), streaming);
 }
+// the numbers of the parts of an answer being written, "<b>698</b> tokens · <b>44</b> tok/s": the figures in mono, the
+// units a tone lower
+const numsHtml = (text) => text.split(" · ").map((p) => {
+  const x = /^([\d.,\s]+[KM]?)\s+(.*)$/.exec(p);
+  return x ? `<span class="nu"><b>${esc(x[1])}</b> ${esc(x[2])}</span>` : `<span class="nu">${esc(p)}</span>`;
+}).join(`<i class="sep" aria-hidden="true"></i>`);
 
 // An answer: painted in place (it repaints up to every frame while it streams), not re-rendered by the page
 class Answer extends Component {
@@ -144,12 +152,21 @@ class Answer extends Component {
     super();
     this.sig = "";
     this.paint = () => this.update(this.props, true);
-    this.onToggle = () => {
-      const d = this.det;
-      if (d._auto) { d._auto = false; return; }          // our own open/close, not the reader's
-      d.dataset.touched = "1";
-      const body = d.querySelector(".think__body");
-      if (d.open && body.dataset.pending) { body.textContent = this.props.m.reasoning; delete body.dataset.pending; }
+    // the reasoning's box: open it, close it, hide the live steps, open a folded run - and the keyboard follows
+    this.onThink = (e) => {
+      const to = traceClick(e, this.props.m, this.det);
+      if (to === null && !e.target.closest("[data-run]")) return;
+      this.paint();
+      const f = to && this.det.querySelector(to);
+      if (f) f.focus({preventScroll: true});
+    };
+    // the error's buttons: Try again (a lost connection is taken up again; anything else asks again), Copy error
+    this.onBody = (e) => {
+      const b = e.target.closest("[data-a]");
+      if (!b) return;
+      const m = this.props.m;
+      if (b.dataset.a === "copy-error") copyText(m.error || "", true);
+      else if (b.dataset.a === "retry") { if (m.lost && m.pending && m.job) resumePending(true); else regenerate(); }
     };
     // the answer's numbers on its bar, as Lumo: hovered or focused, their details open above them, or below when the
     // chat has no room above
@@ -167,7 +184,10 @@ class Answer extends Component {
     };
   }
   componentDidMount() { painters.set(this.props.m, this.paint); this.update(this.props, true); }
-  componentWillUnmount() { if (painters.get(this.props.m) === this.paint) painters.delete(this.props.m); }
+  componentWillUnmount() {
+    if (painters.get(this.props.m) === this.paint) painters.delete(this.props.m);
+    clearInterval(this.clock);
+  }
   shouldComponentUpdate(np) {
     if (np.m !== this.props.m) return true;
     this.update(np, false);
@@ -182,75 +202,69 @@ class Answer extends Component {
   update({m, last}, force) {
     if (!this.base) return;
     const streaming = !!S.busy && S.busy.msg === m;
+    // (while it streams, its clock ticks on between tokens: a tool running, the prompt being read)
+    if (streaming && !this.clock) this.clock = setInterval(() => this.paint(), 500);
+    if (!streaming && this.clock) { clearInterval(this.clock); this.clock = null; }
+    const live = (S.metrics && S.metrics.live) || {};
     const sig = [m.text.length, (m.reasoning || "").length, (m.tools || []).map((t) => `${t.state}${t.open ? 1 : 0}${t.result != null ? 1 : 0}`).join(),
-                 m.error, m.meta, m.stopped, streaming, last, !!S.busy, P.show].join("|");
+                 m.error, m.meta, m.stopped, streaming, last, !!S.busy, P.show,
+                 streaming ? `${Math.floor(performance.now() / 250)}${live.prompt_read}` : ""].join("|");
     if (!force && sig === this.sig) return;
     this.sig = sig;
-    const det = this.det;
-    if (m.reasoning) {
-      det.hidden = false;
-      const thinkingNow = streaming && !m.text;
-      det.querySelector(".think__title").textContent = thinkingNow ? "Thinking…" :
-        m.thinkSecs != null ? `Thought for ${fmt(m.thinkSecs, 1)} s` : "Thoughts";
-      det.classList.toggle("is-live", thinkingNow);
-      const body = det.querySelector(".think__body");
-      if (det.open || thinkingNow) {
-        // (live: the box's own scroll follows the newest thoughts down, as the chat does - unless the reader scrolled it up)
-        const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-        body.textContent = m.reasoning;
-        if (thinkingNow && atEnd) body.scrollTop = body.scrollHeight;
-      } else body.dataset.pending = "1";
-      // open while it streams (if wanted), closed once the answer starts - unless the reader toggled it themselves
-      if (thinkingNow && P.show && !det.dataset.touched && !det.open) { det._auto = true; det.open = true; }
-      if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
-    } else {
-      det.hidden = true;
-    }
+    // the reasoning: a card while it thinks, then a capsule that opens to its trace (trace.js)
+    const lv = LEVELS.find((l) => l.id === m.level);
+    const tok = streaming ? thinkTokens(m) : null;
+    const state = paintTrace(this.det, m, {
+      streaming, show: P.show, level: lv && lv.id !== "none" ? lv : null,
+      live: tok && {tokens: tok.n, rate: tok.rate, secs: m._th0 ? (performance.now() - m._th0) / 1000 : null},
+      reading: streaming && live.state === "reading" ? {tokens: live.prompt_total || live.prompt_tokens,
+        pct: live.prompt_total ? (100 * (live.prompt_read || 0)) / live.prompt_total : null} : null});
     const body = this.body;
-    if (m.error) {
-      body.innerHTML = `<div class="msg-error"></div>`;
-      body.firstChild.textContent = m.error;
-    } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
-      body.innerHTML = m.reasoning ? "" : `<p class="answer__wait"><span class="dot-pulse"></span></p>`;
-    } else {
-      patchHtml(body, answerHtml(m, streaming));
+    const thinking = state === "live" || state === "wait";
+    let html = !m.text && streaming && thinking ? "" : answerHtml(m, streaming);
+    // an answer stopped, or cut off, before its text says so - and an error goes under what was written, not over it
+    if (m.stopped && !m.text && !m.error) {
+      html += `<p class="answer__note">${m.reasoning ? "Stopped while thinking. Nothing was written." : "Stopped before it wrote anything."}</p>`;
     }
+    if (m.error) html += errorHtml(m, last && !S.busy);
+    patchHtml(body, html);
     body.classList.toggle("is-streaming", streaming && !!m.text);
-    // as Lumo: "698 tokens · 44 tok/s" under the answer being written, a glowing dot before it
-    const lv = streaming && !m.error ? liveSpeed(m) : null, line = this.liveEl;
-    line.hidden = !lv;
-    if (lv && line.lastChild.textContent !== lv) line.lastChild.textContent = lv;
+    // as Lumo: "Writing · 698 tokens · 44 tok/s" under the answer being written
+    const ls = streaming && !m.error && m.text ? liveSpeed(m) : null, line = this.liveEl;
+    line.hidden = !ls;
+    if (ls && line._t !== ls) { line._t = ls; line.lastChild.innerHTML = numsHtml(ls); }
     const acts = this.acts;
-    // (a stop stays in sight, and so does the tool rounds' limit; the numbers go on the bar, their details on hover)
+    // (a stop stays in sight - on the reasoning's capsule when there is one -, and so does the tool rounds' limit; the
+    //  numbers go on the bar, their details on hover)
     acts.querySelector(".answer__meta").textContent = streaming ? "" :
-      m.limit ? `Stopped at the limit of ${m.limit} tool rounds` : m.stopped ? "Stopped" : "";
+      m.limit ? `Stopped at the limit of ${m.limit} tool rounds` : m.stopped && m.text ? "Stopped" : "";
     const sp = streaming ? null : speedView(m), el = this.speedEl;
     el.hidden = !sp;
     const key = sp ? JSON.stringify(sp) : "";
     if (sp && el.dataset.key !== key) {
       el.dataset.key = key;
-      el.firstChild.textContent = sp.text;
+      el.firstChild.innerHTML = `<svg class="st-icon st-icon--sm" aria-hidden="true"><use href="${SPRITE}#i-bolt"/></svg>${numsHtml(sp.text)}`;
       el.lastChild.replaceChildren(...sp.rows.map((r) => {
         if (!r) { const d = document.createElement("div"); d.className = "speed-rule"; return d; }
         const d = document.createElement("div"), a = document.createElement("span"), b = document.createElement("span");
         d.className = "speed-row";
         a.textContent = r[0];
         b.textContent = r[1];
+        b.className = "num";
         d.append(a, b);
         return d;
       }));
     }
     acts.querySelector("[data-a=copy]").hidden = streaming || !m.text;
-    acts.querySelector("[data-a=regen]").hidden = streaming || !!S.busy || !last;   // the last answer only, when nothing runs
+    // (the last answer only, when nothing runs - and not under an error, which has its own Try again)
+    acts.querySelector("[data-a=regen]").hidden = streaming || !!S.busy || !last || !!m.error;
     acts.hidden = streaming;
   }
   render() {
     return html`<article class="answer" data-id=${this.props.m.id}>
-      <details class="think" hidden ref=${(e) => { this.det = e; }} onToggle=${this.onToggle}>
-        <summary><span class="think__title"></span><${Icon} name="chevron" sm cls="chev"/></summary>
-        <div class="think__body"></div></details>
-      <div class="answer__body prose" ref=${(e) => { this.body = e; }}></div>
-      <div class="reply-speed live num" hidden ref=${(e) => { this.liveEl = e; }}><span></span></div>
+      <div class="think" hidden ref=${(e) => { this.det = e; }} onClick=${this.onThink}></div>
+      <div class="answer__body prose" ref=${(e) => { this.body = e; }} onClick=${this.onBody}></div>
+      <div class="reply-speed live" hidden ref=${(e) => { this.liveEl = e; }}><span class="spin" aria-hidden="true"></span><span class="reply-speed__word">Writing</span><span class="reply-speed__nums num"></span></div>
       <div class="answer__actions" ref=${(e) => { this.acts = e; }}>
         <button type="button" class="icon-btn icon-btn--sm" data-a="copy" aria-label="Copy the answer" title="Copy" onClick=${this.copy}><${Icon} name="copy" sm/></button>
         <button type="button" class="icon-btn icon-btn--sm" data-a="regen" aria-label="Write this answer again" title="Regenerate" onClick=${regenerate}><${Icon} name="refresh" sm/></button>
@@ -262,12 +276,6 @@ class Answer extends Component {
 }
 
 // ------------------------------------------------------------------ an answer's tokens and speed, as Lumo shows them
-// "1,2 s", "4 min 39 s": tenths under a minute
-function secondsText(secs) {
-  if (secs < 60) return `${fmt(secs, secs < 10 ? 1 : 0)} s`;
-  const m = Math.floor(Math.round(secs) / 60), s = Math.round(secs) % 60;
-  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : s ? `${m} min ${s} s` : `${m} min`;
-}
 const tokensText = (n) => `${fmt(Math.round(n))} tokens`;
 // "44 tok/s" (a decimal under 10), or null while it would mean nothing (under half a second, a single token)
 function rateText(sp) {
@@ -283,6 +291,15 @@ function liveSpeed(m) {
   const secs = m._t0 ? (performance.now() - m._t0) / 1000 : 0;
   const rate = rateText({tokens: n, secs, rate: one ? live.tok_s : null});
   return rate ? `${tokensText(n)} · ${rate}` : tokensText(n);
+}
+// the reasoning being written: its tokens so far (the engine's count while it is the one answer running and nothing
+// else is written yet, else the stream's) and how fast - for the live card
+function thinkTokens(m) {
+  const live = (S.metrics && S.metrics.live) || {}, one = live.state === "generating" && (live.active || 1) === 1;
+  const n = one && live.generated && !m.text ? Math.max(live.generated, m._nr || 0) : m._nr;
+  if (!n) return null;
+  const secs = m._t0 ? (performance.now() - m._t0) / 1000 : 0;
+  return {n, rate: secs >= 0.5 && n >= 2 ? (one && live.tok_s) || n / secs : null};
 }
 // what the bar shows ("698 tokens · 44 tok/s") and the rows of its details: the reasoning and the answer, the speed;
 // then the question read and the whole turn's time, under a rule. An answer saved before keeps its old line.
@@ -338,14 +355,29 @@ function textWidth(t, el) {
   return measureCtx.measureText(t).width;
 }
 
-// the thinking level: a thick bar hovering over the chat by the message box (above it; below it on a new chat's centred
-// one), one segment a level - the model's own - and a pill on the one set (that one
-// only: a fill up to it read as every level before it chosen too).  A tap, a click or a drag along it sets another (one
-// slider: the arrow keys, Home and End too).  On a phone it spans the message box.
-function ThinkingBar({bar, below}) {
-  const level = thinkingOf(), pill = thinkPill(level), n = pill.n, li = pill.i;
+// the thinking level: the chip opens a small panel over it - the model's own levels side by side, a pill on the one set
+// (that one only, state.js' thinkPill: a fill up to it read as every level before it chosen too), and a line on what it
+// does.  A tap, a click or a drag along the levels sets another (one slider: the arrow keys, Home and End too); Escape
+// or a click outside closes it.  It opens above the box, below it when the chat has no room above (a new chat's box, high on a short
+// screen); on a phone it spans the box.
+const LEVEL_LINE = {none: "No thinking first: the fastest.", low: "Enough for simple questions, and quick.",
+                    medium: "A balance between speed and care.", high: "Careful, at a fair speed.",
+                    xhigh: "Checks its assumptions and alternatives: the most thorough, and the slowest."};
+function ThinkPanel({open, close, anchor, box}) {
+  const ref = useRef(null), track = useRef(null), dragging = useRef(false);
+  const [place, setPlace] = useState(null);
+  useDismiss(open, close, ref, anchor);
+  useLayoutEffect(() => {
+    if (!open || !ref.current || !box.current || !anchor.current) { setPlace(null); return; }
+    const b = box.current.getBoundingClientRect(), a = anchor.current.getBoundingClientRect(), h = ref.current.offsetHeight;
+    const sc = box.current.closest(".chat__scroll") || box.current.closest(".chat"), s = sc ? sc.getBoundingClientRect() : {top: 0, bottom: innerHeight};
+    const above = b.top - Math.max(s.top, 0), below = Math.min(s.bottom, innerHeight) - b.bottom;
+    setPlace({below: above < h + 16 && below > above, right: Math.max(0, Math.round(b.right - a.right))});
+  }, [open]);
+  useEffect(() => { if (place && track.current) track.current.focus({preventScroll: true}); }, [!!place]);
+  if (!open) return null;
+  const level = thinkingOf(), pill = thinkPill(level), n = pill.n, li = pill.i, lv = LEVELS[li];
   const titles = thinkTitles();
-  const track = useRef(null), dragging = useRef(false);
   const set = (i) => { const l = LEVELS[Math.min(n - 1, Math.max(0, i))]; if (l.id !== thinkingOf()) setThinking(l.id); };
   const from = (x) => { const r = track.current.getBoundingClientRect(); return Math.floor(((x - r.left) / r.width) * n); };
   const down = (e) => { dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); set(from(e.clientX)); };
@@ -357,28 +389,23 @@ function ThinkingBar({bar, below}) {
     e.preventDefault();
     set(to);
   };
-  const cls = `think-bar${isPhone() ? "" : " think-bar--pop"}${below && !isPhone() ? " think-bar--below" : ""}`;
-  return html`<div ref=${bar} class=${cls} style=${`--n:${n}`}>
-    <div ref=${track} class="think-bar__track" role="slider" tabIndex="0" aria-label="Thinking level, for this chat" aria-valuemin="0"
-      aria-valuemax=${n - 1} aria-valuenow=${li} aria-valuetext=${`${LEVELS[li].name}: ${LEVELS[li].desc}`}
-      style=${`--at:${pill.at}%;--w:${pill.width}%`}
-      onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up} onKeyDown=${keys}>
-      <span class="think-bar__fill"></span>
-      ${LEVELS.map((l, i) => html`<span class=${`think-bar__seg${i === li ? " is-sel" : ""}`}
-        title=${titles[l.id]}>${l.name}</span>`)}
+  const style = `--n:${n};${place && !isPhone() ? `--right:${place.right}px` : ""}${place ? "" : ";visibility:hidden"}`;
+  return html`<div ref=${ref} class=${`think-pop${place && place.below ? " is-below" : ""}`} style=${style} role="dialog" aria-label="Thinking level">
+    <div class="think-pop__head"><b>Thinking</b><span>For this chat</span></div>
+    <div ref=${track} class="think-pop__track" role="slider" tabIndex="0" aria-label="Thinking level, for this chat" aria-valuemin="0"
+      aria-valuemax=${n - 1} aria-valuenow=${li} aria-valuetext=${`${lv.name}: ${lv.desc}`}
+      style=${`--i:${li}`} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up} onKeyDown=${keys}>
+      <span class="think-pop__pill"></span>
+      ${LEVELS.map((l, i) => html`<span class=${`think-pop__seg${i === li ? " is-sel" : ""}`} title=${titles[l.id]}>${l.name}</span>`)}
     </div>
+    <p class="think-pop__line"><${Gauge} level=${level}/><span><b>${lv.desc}.</b> ${LEVEL_LINE[lv.id] || ""}${
+      lv.id === DEFAULTS.thinking ? " This model's default." : ""}</span></p>
   </div>`;
-}
-function ThinkingPopover({open, close, anchor, below}) {
-  const ref = useRef(null);
-  useDismiss(open, close, ref, anchor);
-  useEffect(() => { if (open && ref.current) { const b = ref.current.querySelector('[role="slider"]'); if (b) b.focus({preventScroll: true}); } }, [open]);
-  return open ? html`<${ThinkingBar} bar=${ref} below=${below}/>` : null;
 }
 
 function PlusMenu({open, close, anchor, pickFiles}) {
   const servers = (S.mcp.servers || []).length;
-  return html`<${Menu} open=${open} onClose=${close} anchor=${anchor} label="Add" align="left" width=${270} cls="plus-menu">
+  return html`<${Menu} open=${open} onClose=${close} anchor=${anchor} label="Add" align="left" width=${270} cls="plus-menu" prefer="up">
     <${MenuItem} icon="attach" label="Select file" onClick=${() => { close(); pickFiles(); }}/>
     ${servers ? html`<${MenuSep}/>
       <button type="button" role="menuitemcheckbox" aria-checked=${String(P.mcp !== false)} class="menu__item"
@@ -388,7 +415,62 @@ function PlusMenu({open, close, anchor, pickFiles}) {
   <//>`;
 }
 
-function Composer({center}) {
+// an attachment as a card: its type (a picture: itself) and its size, a table's rows - all read from what is attached
+// (a file the server read, a PDF: the size of its text, not of the file)
+const bytes = (n) => (n < 1024 ? `${fmt(n)} B` : n < 1048576 ? `${fmt(n / 1024, n < 10240 ? 1 : 0)} KB` : `${fmt(n / 1048576, 1)} MB`);
+const TEXT_EXT = /^(txt|md|csv|tsv|json|jsonl|ya?ml|toml|xml|html?|css|js|mjs|ts|tsx|jsx|py|rb|go|rs|c|h|cc|cpp|hpp|java|kt|cs|php|sh|sql|log|ini|cfg|conf|env|tex|r|swift|lua|pl)$/;
+const attInfo = new WeakMap();
+function attachInfo(a) {
+  let i = attInfo.get(a);
+  if (i) return i;
+  const ext = ((a.name || "").match(/\.([a-z0-9]{1,5})(?:$| · )/i) || [])[1] || "";
+  if (a.kind === "file") {
+    const size = new TextEncoder().encode(a.text || "").length, lines = (a.text || "").split("\n").filter((l) => l.trim()).length;
+    const text = TEXT_EXT.test(ext.toLowerCase());
+    i = {badge: (ext || "txt").toUpperCase(), meta: [text ? bytes(size) : `${bytes(size)} of text`,
+                                                    /^(csv|tsv)$/i.test(ext) && lines ? `${fmt(lines)} rows` : null].filter(Boolean).join(" · ")};
+  } else {
+    const m = /^data:([^;,]+)[^,]*,/.exec(a.url || ""), size = m ? Math.floor(((a.url.length - m[0].length) * 3) / 4) : 0;
+    const type = m ? m[1].split("/")[1].replace(/^(x-|vnd\.).*/, "").replace("jpeg", "jpg").replace("svg+xml", "svg").toUpperCase() : "";
+    i = {badge: type || (a.kind === "video" ? "VIDEO" : "IMAGE"), meta: [type || null, size ? bytes(size) : null].filter(Boolean).join(" · ") || (a.kind === "video" ? "Video" : "Picture")};
+  }
+  attInfo.set(a, i);
+  return i;
+}
+function FileCard({a, i}) {
+  const info = attachInfo(a);
+  return html`<span class="file-card">
+    ${a.kind === "image" && a.url ? html`<img class="file-card__thumb" src=${a.url} alt=""/>`
+      : a.kind === "video" ? html`<span class="file-card__badge"><${Icon} name="image" sm/></span>`
+      : html`<span class="file-card__badge">${info.badge.slice(0, 4)}</span>`}
+    <span class="file-card__text"><b title=${a.name}>${a.name}</b><small class="num">${info.meta}</small></span>
+    <button type="button" class="file-card__x" aria-label=${`Remove ${a.name}`} title="Remove" onClick=${() => removeAttachment(i)}><${Icon} name="close" sm/></button>
+  </span>`;
+}
+
+// a new chat's box has the model on top of it, one object: who answers (its state, context, images, the last answer's
+// speed), and Switch model.  Narrow (a phone), its name over a line of the facts.
+function ModelStrip() {
+  const h = S.health || {}, s = modelState(), tok = lastSpeed();
+  const name = h.model_label || modelName(h.model) || "The model";
+  return html`<div class="cstrip" role="group" aria-label="The model">
+    <${ModelLogo} model=${h.model} size=${36} cls="cstrip__logo"/>
+    <span class="cstrip__text">
+      <b class="cstrip__name" title=${h.model || ""}>${name}</b>
+      <span class="cstrip__line" role="status"><${StateBadge} s=${s}/>
+        ${h.max_context || tok || h.model ? html`<span class="cstrip__facts num">
+          ${h.max_context ? html`<span class="cstrip__fact"><b>${ctxfmt(h.max_context)}</b><span class="cstrip__wide"> context</span></span>` : null}
+          ${h.model ? html`<span class="cstrip__fact cstrip__wide">Images <b>${h.images ? "on" : "off"}</b></span>` : null}
+          ${tok ? html`<span class="cstrip__fact" title="The last answer's speed"><b>${fmt(tok, tok < 10 ? 1 : 0)}</b> tok/s</span>` : null}
+        </span>` : null}</span>
+    </span>
+    <button type="button" class="cstrip__switch" onClick=${() => showView("models")} aria-label="Switch model">
+      <${Icon} name="swap" sm/><span>Switch<span class="cstrip__wide"> model</span></span></button>
+  </div>`;
+}
+
+// strip: a new chat's box (the model on top, the text over its buttons)
+function Composer({strip}) {
   const ta = useRef(null), box = useRef(null), file = useRef(null), plusBtn = useRef(null), thinkBtn = useRef(null);
   const [tall, setTall] = useState(false), [plus, setPlus] = useState(false), [think, setThink] = useState(false);
   const compactW = useRef(0);
@@ -399,11 +481,13 @@ function Composer({center}) {
     const t = ta.current;
     if (!t) return;
     if (!tall) compactW.current = t.clientWidth - 8;
-    const need = S.attachments.length > 0 || text.includes("\n") || (!!text && textWidth(text, t) > compactW.current);
+    // (tall: files, a second line, a text wider than the field - or a field too narrow for its placeholder)
+    const need = !!strip || S.attachments.length > 0 || text.includes("\n") ||
+      (!!text && textWidth(text, t) > compactW.current) || compactW.current < 120;
     if (need !== tall) { setTall(need); return; }
     t.style.height = "auto";
     t.style.height = `${Math.min(t.scrollHeight, Math.round(innerHeight * 0.4))}px`;
-  }, [text, S.attachments.length, tall]);   // (not on every repaint: the chat below must not jump while it streams)
+  }, [text, S.attachments.length, tall, strip]);   // (not on every repaint: the chat below must not jump while it streams)
   const keydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !coarse()) { e.preventDefault(); send(); }
   };
@@ -412,17 +496,15 @@ function Composer({center}) {
     const files = [...((e.clipboardData || {}).files || [])].filter((f) => f.type.startsWith("image/"));
     if (files.length) { e.preventDefault(); addFiles(files); }
   };
-  const level = thinkingOf(), lv = LEVELS.find((l) => l.id === level) || LEVELS[2];
+  const level = thinkingOf(), lv = LEVELS.find((l) => l.id === level) || LEVELS[0];
   return html`<div class="composer-wrap">
     ${S.editIndex != null ? html`<div class="edit-bar"><${Icon} name="edit" sm/><span>Editing a message: sending it replaces the answers after it.</span>
       <button type="button" class="btn btn--secondary btn--sm" onClick=${() => cancelEdit()}>Cancel</button></div>` : null}
-    <form ref=${box} class=${`composer${tall ? " is-tall" : ""}`} onSubmit=${(e) => { e.preventDefault(); send(); }}>
-      ${S.attachments.length ? html`<div class="composer__files">${S.attachments.map((a, i) => html`
-        <span class="chip chip--file">${a.kind === "image" && a.url ? html`<img src=${a.url} alt=""/>` : html`<${Icon} name=${a.kind === "file" ? "attach" : "image"} sm/>`}
-          <span class="chip__name">${a.name}</span>
-          <button type="button" class="chip__x" aria-label=${`Remove ${a.name}`} onClick=${() => removeAttachment(i)}><${Icon} name="close" sm/></button></span>`)}</div>` : null}
+    <form ref=${box} class=${`composer${tall ? " is-tall" : ""}${strip ? " has-strip" : ""}`} onSubmit=${(e) => { e.preventDefault(); send(); }}>
+      ${strip ? html`<${ModelStrip}/>` : null}
+      ${S.attachments.length ? html`<div class="composer__files">${S.attachments.map((a, i) => html`<${FileCard} a=${a} i=${i}/>`)}</div>` : null}
       <span class="anchor composer__plus">
-        <button type="button" ref=${plusBtn} class="icon-btn icon-btn--round" aria-label="Add files, images and tools" title="Add files, images and tools"
+        <button type="button" ref=${plusBtn} class="composer__btn" aria-label="Add files, images and tools" title="Add files, images and tools"
           aria-haspopup="menu" aria-expanded=${String(plus)} onClick=${() => setPlus(!plus)}><${Icon} name="plus"/></button>
         <${PlusMenu} open=${plus} close=${() => setPlus(false)} anchor=${plusBtn} pickFiles=${() => file.current.click()}/>
       </span>
@@ -430,85 +512,53 @@ function Composer({center}) {
       <textarea id="composer-input" ref=${ta} class="composer__input" rows="1" placeholder="Ask anything" aria-label="Ask anything"
         value=${text} onInput=${(e) => { S.draft = e.target.value; emit(); updateCtxMeter(); }} onKeyDown=${keydown} onPaste=${paste}></textarea>
       <div class="composer__tools">
-        <span class="anchor">
-          <button type="button" ref=${thinkBtn} class=${`think-chip${think ? " is-open" : ""}`} aria-haspopup="dialog" aria-expanded=${String(think)}
-            aria-label=${`Thinking: ${lv.name}. Change it`} title="How long the model thinks" onClick=${() => setThink(!think)}>
-            <${Gauge} level=${level}/><span><span class="think-chip__word">Thinking · </span><b>${lv.name}</b></span></button>
-        </span>
+        <button type="button" ref=${thinkBtn} class=${`think-chip${think ? " is-open" : ""}`} aria-haspopup="dialog" aria-expanded=${String(think)}
+          aria-label=${`Thinking: ${lv.name}. Change it`} title="How long the model thinks" onClick=${() => setThink(!think)}>
+          <${Gauge} level=${level}/><span class="think-chip__word">Thinking</span><b>${lv.name}</b></button>
         ${mine ? html`<button type="button" class="send send--stop" aria-label="Stop the answer (Esc)" title="Stop (Esc)" onClick=${stopAnswer}>
                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>`
                : html`<button type="submit" class="send" aria-label="Send" title="Send (Enter)" disabled=${!canSend}><${Icon} name="arrow-up"/></button>`}
       </div>
-      <${ThinkingPopover} open=${think} close=${() => setThink(false)} anchor=${thinkBtn} below=${center}/>
+      <${ThinkPanel} open=${think} close=${() => setThink(false)} anchor=${thinkBtn} box=${box}/>
     </form>
-    ${center ? null : html`<p class="composer-note">${note()}</p>`}
+    ${strip && !isPhone() ? null : html`<p class="composer-note">${note()}</p>`}
   </div>`;
 }
 function note() {
   if (S.hint) return S.hint;
   if (S.busy && S.busy.chat !== S.current) return "An answer is being written in another chat.";
-  return S.health.mcp_tools && mcpOn() ? "Runs on this machine. Nothing leaves it, unless an MCP tool you turned on reaches the web."
-                                       : "Runs on this machine. Nothing leaves it.";
+  const mcp = S.health.mcp_tools && mcpOn();
+  if (remote) return mcp ? "Runs on your PC. MCP tools you turned on can reach the web." : "Runs on your PC.";
+  return mcp ? "Runs on this machine. Nothing leaves it, unless an MCP tool you turned on reaches the web." : "Runs on this machine. Nothing leaves it.";
 }
 
-// ------------------------------------------------------------------ a new chat: the model, the box, ideas
-// the model that answers here: ready or busy, its context, the last answer's speed, images, what it saved - and the Models
-// page, to switch to another
-function ModelCard({phone}) {
-  const h = S.health || {}, m = S.metrics, st = status(true);
-  const ready = S.conn === "ok" && st.text === "Idle";
-  const last = m && (m.requests || [])[0], sv = m && m.savings;
-  const name = h.model_label || modelName(h.model) || "The model", state = ready ? "Ready" : st.text;
-  const pill = html`<span class=${`pill pill--${ready ? "ok" : st.tone}`}><i class="status__dot"></i>${state}</span>`;
-  if (phone) {   // (the whole card a button: the name, then its state and the facts on one line, short)
-    // (the speed and what it saved; the context size when there is neither yet - a narrow line has room for two)
-    let facts = [last && last.decode_tok_s ? `${fmt(last.decode_tok_s, last.decode_tok_s < 10 ? 1 : 0)} tok/s` : null,
-                 sv && sv.priced ? `${usd(sv.usd)} saved` : null].filter(Boolean);
-    if (!facts.length && h.max_context) facts = [`${ctxfmt(h.max_context)} context`];
-    return html`<button type="button" class="model-card model-card--phone" onClick=${() => showView("models")}
-        aria-label=${`${name}, ${state}${facts.length ? `, ${facts.join(", ")}` : ""}. Switch model`}>
-      <${ModelLogo} model=${h.model} size=${40}/>
-      <span class="model-card__text"><span class="model-card__name"><b>${name}</b></span>
-        <span class="model-card__line num"><span class="model-card__state" data-tone=${ready ? "ok" : st.tone}><i></i>${state}</span>${
-          facts.length ? ` · ${facts.join(" · ")}` : ""}</span></span>
-      <${Icon} name="chevron-right" sm/></button>`;
-  }
-  const facts = [h.max_context ? ["Context", ctxfmt(h.max_context)] : null,
-                 last && last.decode_tok_s ? ["Last answer", `${fmt(last.decode_tok_s, 1)} tok/s`] : null,
-                 h.model ? ["Images", h.images ? "on" : "off"] : null,
-                 sv && sv.priced ? ["Saved", usd(sv.usd)] : null].filter(Boolean);
-  return html`<section class="model-card" aria-label="The model">
-    <${ModelLogo} model=${h.model} size=${44}/>
-    <div class="model-card__text">
-      <div class="model-card__name" role="status"><b title=${h.model || ""}>${name}</b>${pill}</div>
-      ${facts.length ? html`<div class="model-card__facts num">${facts.map(([k, v]) => html`<span>${k}<b>${v}</b></span>`)}</div>` : null}
-    </div>
-    <button type="button" class="btn btn--secondary btn--sm" onClick=${() => showView("models")}><${Icon} name="swap" sm/>Switch model</button>
-  </section>`;
-}
-
-// ideas to start from
+// ------------------------------------------------------------------ a new chat: the model and the box, ideas
+// ideas to start from: a tile each, what it asks for and a line of detail
 const IDEAS = [
-  {icon: "box", label: "A three.js scene in one HTML file",
+  {icon: "box", label: "A three.js scene in one HTML file", detail: "A lit crystal, slowly turning",
    q: "Write a single-file HTML page with a three.js scene: a slowly rotating, softly lit crystal on a dark background, with orbit controls."},
-  {icon: "code", label: "Explain and improve some code",
+  {icon: "code", label: "Explain and improve some code", detail: "Step by step, then two fixes",
    q: "Explain step by step what this code does, then suggest two improvements:\n\n```\n\n```"},
-  {icon: "tool", label: "Plan and write a small tool",
+  {icon: "tool", label: "Plan and write a small tool", detail: "Rename photos by the date taken",
    q: "Plan a small Python command-line tool that renames photos by the date they were taken. List the steps, then write it."},
-  {icon: "thinking", label: "Explain a topic clearly",
+  {icon: "thinking", label: "Explain a topic clearly", detail: "Mixture of experts, in five paragraphs",
    q: "Summarize the key ideas of mixture-of-experts language models for a curious engineer, in five short paragraphs."},
 ];
+// (Turbo's coding ideas, turbo-core.js: their lines of detail)
+const CODING_DETAIL = {"Write a Python function": "Merge overlapping intervals, with tests", "Fix a bug": "A median wrong for even lengths",
+                       "A three.js scene in one HTML file": "A lit crystal, slowly turning", "Explain and improve some code": "Step by step, then two fixes"};
 const useIdea = (q) => { S.draft = q; emit(); updateCtxMeter(); focusInput(); };
 
-// a new chat: what are we building, the model that answers it, the box, and ideas to start from
+// a new chat: what are we building, the box with the model on top, and ideas to start from (a phone: the box stays at
+// the bottom, by the thumb)
 function Greeting({phone}) {
   return html`<div class=${`greeting${phone ? " greeting--phone" : ""}`}>
     <h1>What are we building today?</h1>
-    <${ModelCard} phone=${phone}/>
-    ${phone ? null : html`<${Composer} center/>`}
+    ${phone ? null : html`<${Composer} strip/>`}
     <div class="ideas" role="list" aria-label="Ideas to start with">
       ${(S.turbo && S.turbo.on ? CODING_IDEAS : IDEAS).map((it) => html`<div role="listitem"><button type="button" class="idea" onClick=${() => useIdea(it.q)}>
-        <${Icon} name=${it.icon}/><span>${it.label}</span></button></div>`)}
+        <span class="idea__icon"><${Icon} name=${it.icon}/></span><span class="idea__text"><b>${it.label}</b>${
+          (it.detail || CODING_DETAIL[it.label]) ? html`<small>${it.detail || CODING_DETAIL[it.label]}</small>` : null}</span></button></div>`)}
     </div>
   </div>`;
 }
@@ -573,9 +623,9 @@ export function ChatPage() {
     <div class="chat__scroll" ref=${scroller} onScroll=${onScroll}>
       ${empty ? html`<${Greeting} phone=${phone}/>` : html`<${Thread}/>`}
     </div>
-    ${jump && !empty ? html`<button type="button" class="jump" onClick=${() => scrollDown(true)} aria-label="Scroll to the latest">
-      <${Icon} name="arrow-down" sm/></button>` : null}
-    ${empty && !phone ? html`<p class="composer-note composer-note--foot">${note()}</p>` : html`<div class="chat__dock"><${Composer}/></div>`}
+    ${empty && !phone ? html`<p class="composer-note composer-note--foot">${note()}</p>` : html`<div class="chat__dock">
+      ${jump && !empty ? html`<button type="button" class="jump" onClick=${() => scrollDown(true)} aria-label="Scroll to the latest">
+        <${Icon} name="arrow-down" sm/></button>` : null}<${Composer} strip=${empty}/></div>`}
     ${drop ? html`<div class="drop" aria-hidden="true"><${Icon} name="attach" lg/><span>Drop files${S.health.images ? " or images" : ""} to attach them</span></div>` : null}
   </main>`;
 }

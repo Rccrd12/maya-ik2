@@ -22,12 +22,19 @@ const shims = {
 /** [what Lumo wrote, what Mantissa's build makes of it] in views/markdown.ts. */
 const PATCHES = [
   // Fenced code goes to Mantissa's own block (shims/code.ts).
-  ['import { renderMath } from "./math";', 'import { renderMath } from "./math";\nimport { codeBlockOf } from "../../shims/code";'],
+  ['import { renderMath } from "./math";',
+   'import { renderMath } from "./math";\nimport { alignCell, codeBlockOf, narrowTables, tableAlign } from "../../shims/code";'],
   ['  | { kind: "code"; lang: string; code: string }', '  | { kind: "code"; lang: string; code: string; open?: boolean }'],
   ['else blocks.push({ kind: "code", lang, code: code.join("\\n") });',
    'else blocks.push({ kind: "code", lang, code: code.join("\\n"), ...(i >= lines.length ? { open: true } : {}) });'],
   ['return diff ?? h("div", { class: "md-pre" }',
    'return diff ?? codeBlockOf(block.lang, block.code, !block.open) ?? h("div", { class: "md-pre" }'],
+  // A table keeps its columns' alignment (|---:|), and is drawn row by row only on a narrow screen (shims/code.ts).
+  ['  | { kind: "table"; head: string[]; rows: string[][] }', '  | { kind: "table"; head: string[]; rows: string[][]; align?: string[] }'],
+  ['      const head = tableCells(line);', '      const head = tableCells(line), align = tableAlign(lines[i + 1]);'],
+  ['blocks.push({ kind: "table", head, rows });', 'blocks.push({ kind: "table", head, rows, ...(align ? { align } : {}) });'],
+  ['if (width > WIDE_TABLE) {', 'if (width > WIDE_TABLE && narrowTables()) {'],
+  ['(_, n) => cell(tag, cells[n] ?? ""))', '(_, n) => alignCell(cell(tag, cells[n] ?? ""), block.align?.[n]))'],
   // The page keeps the HTML, not the nodes: the copy button carries its text (md.js onCodeClick)...
   ['const btn = h("button", { class: cls, title: t(STRINGS.copy)', 'const btn = h("button", { class: cls, "data-copy": text, type: "button", title: t(STRINGS.copy)'],
   // ...and a link opens on its own, in a new tab.

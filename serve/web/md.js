@@ -80,27 +80,39 @@ export const CODE_EXT = {python: "py", py: "py", javascript: "js", js: "js", jsx
   md: "md", ps1: "ps1", powershell: "ps1", php: "php", ruby: "rb", rb: "rb", lua: "lua", dockerfile: "Dockerfile"};
 export const isHtmlCode = (lang, code) => ["html", "htm", "xhtml"].includes((lang || "").toLowerCase()) ||
                                           (!lang && /^\s*(<!doctype html|<html[\s>])/i.test(code));
-// a code block: its language, Preview (a complete HTML page), Wrap, Download and Copy
+// a code block: its language and how many lines, Preview (a complete HTML page), Wrap, Download and Copy - while it is
+// still being written, "12 lines so far" and Writing instead of the buttons; the lines numbered in a gutter that stays
+// put when the code scrolls sideways (hidden when the lines wrap, or on a phone, which wraps them from the start)
+const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
 export function codeBlock(lang, code, complete = true) {
   const l = (lang || "").trim().split(/\s+/)[0] || "";
-  const btn = (attr, name, title) =>
-    `<button type="button" class="code__btn" ${attr} aria-label="${title}" title="${title}">${ico(name)}</button>`;
-  const actions = (complete && isHtmlCode(l, code) ? btn("data-code-preview", "eye", "Preview this page") : "") +
-    btn("data-code-wrap", "wrap", "Wrap long lines") + btn("data-code-download", "download", "Download as a file") +
-    `<button type="button" class="code__btn code__btn--label" data-code-copy aria-label="Copy the code">${ico("copy")}<span>Copy</span></button>`;
-  return `<div class="code" data-lang="${esc(l)}"><div class="code__head"><span class="code__lang">${esc(l || "code")}</span>` +
-    `<span class="code__actions">${actions}</span></div><pre><code>${highlight(code, l)}</code></pre></div>`;
+  const btn = (attr, name, title, on) =>
+    `<button type="button" class="code__btn" ${attr} aria-label="${title}" title="${title}"${on ? ` aria-pressed="true"` : ""}>${ico(name)}</button>`;
+  const body = code.replace(/\n$/, ""), n = body ? body.split("\n").length : 0, wrap = narrow();
+  const actions = complete ? (isHtmlCode(l, code) ? btn("data-code-preview", "eye", "Preview this page") : "") +
+    btn("data-code-wrap", "wrap", "Wrap long lines", wrap) + btn("data-code-download", "download", "Download as a file") +
+    `<button type="button" class="code__btn code__btn--label" data-code-copy aria-label="Copy the code">${ico("copy")}<span>Copy</span></button>`
+    : `<span class="code__writing"><span class="spin" aria-hidden="true"></span>Writing</span>`;
+  const lines = n ? `<span class="code__lines num">${n} line${n === 1 ? "" : "s"}${complete ? "" : " so far"}</span>` : "";
+  let gut = "";
+  for (let i = 1; i <= n; i++) gut += i < n ? `${i}\n` : i;
+  return `<div class="code${wrap ? " is-wrapped" : ""}" data-lang="${esc(l)}"><div class="code__head"><span class="code__lang">${esc(l || "code")}</span>${lines}` +
+    `<span class="code__actions">${actions}</span></div><div class="code__body"><span class="code__gut" aria-hidden="true">${gut}</span>` +
+    `<pre><code>${highlight(code, l)}</code></pre></div></div>`;
 }
 // An answer's Markdown and its TeX (as MathML), drawn by Lumo's renderer (text.js, built from serve/text): every block,
 // formula and table as Lumo draws them, the code blocks this file's own (codeBlock: highlighting and its buttons).
 // `streaming`: the text is still being written, its last line may be cut short.
+// (a fence left open is "being written" only while the answer streams: one cut off by a stop or an error is complete)
+let drawing = false;
 setCodeBlock((lang, code, complete) => {
   const tpl = document.createElement("template");
-  tpl.innerHTML = codeBlock(lang, code, complete);
+  tpl.innerHTML = codeBlock(lang, code, complete || !drawing);
   return tpl.content.firstElementChild;
 });
 export function markdown(text, streaming = false) {
-  return markdownHtml(text, streaming);
+  drawing = streaming;
+  try { return markdownHtml(text, streaming); } finally { drawing = false; }
 }
 // While a long answer streams, the part before its last blank line (outside a code block) is rendered once and kept;
 // only the tail is rendered again each frame (a 14K-token answer stays smooth).
@@ -132,15 +144,22 @@ export function patchHtml(el, html) {
   });
   for (let i = cur.length - 1; i >= next.length; i--) cur[i].remove();
 }
-// a code block that grew: the new code into the block, which stays scrolled to its end while it is written (unless its
-// reader scrolled it up); the buttons swapped only when their set changes (Preview, once the block is complete)
+// a code block that grew: the new code (and its line numbers) into the block, which stays scrolled to its end while it
+// is written (unless its reader scrolled it up); its head swapped only when it changes (the line count, then the buttons
+// once the block is complete) - and a wrap the reader chose stays
 function patchCode(a, b) {
-  const pre = a.querySelector("pre"), code = a.querySelector("code"), nc = b.querySelector("code");
-  const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+  const box = a.querySelector(".code__body") || a.querySelector("pre"), code = a.querySelector("code"), nc = b.querySelector("code");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
   if (code.innerHTML !== nc.innerHTML) code.innerHTML = nc.innerHTML;
-  if (atEnd) pre.scrollTop = pre.scrollHeight;
-  const ah = a.querySelector(".code__actions"), bh = b.querySelector(".code__actions");
-  if (ah && bh && ah.children.length !== bh.children.length) ah.replaceWith(bh);
+  const g = a.querySelector(".code__gut"), ng = b.querySelector(".code__gut");
+  if (g && ng && g.textContent !== ng.textContent) g.textContent = ng.textContent;
+  if (atEnd) box.scrollTop = box.scrollHeight;
+  const ah = a.querySelector(".code__head"), bh = b.querySelector(".code__head");
+  if (ah && bh && ah.innerHTML !== bh.innerHTML) {
+    const wb = bh.querySelector("[data-code-wrap]");
+    if (wb) wb.setAttribute("aria-pressed", String(a.classList.contains("is-wrapped")));
+    if (!ah.isEqualNode(bh)) ah.replaceWith(bh);
+  }
 }
 
 // ------------------------------------------------------------------ the code blocks' buttons (answers and Settings' examples)
@@ -155,7 +174,7 @@ export function onCodeClick(e) {
   }
   const b = e.target.closest("[data-code-copy], [data-code-wrap], [data-code-download], [data-code-preview]");
   if (!b) return;
-  const block = b.closest(".code"), code = block.querySelector("pre").textContent, lang = block.dataset.lang || "";
+  const block = b.closest(".code"), code = block.querySelector("pre code, pre").textContent, lang = block.dataset.lang || "";
   if (b.hasAttribute("data-code-copy")) {
     copyText(code, true);
     const use = b.querySelector("use"), label = b.querySelector("span");

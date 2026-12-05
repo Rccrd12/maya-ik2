@@ -177,5 +177,10 @@ export function modelName(id) {
 
 // the platform's modifier key, as the shortcuts are shown
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+// this page opened on another device (a phone at home or over Tailscale): the model runs on the PC that serves it, so the
+// page never says "this machine" there - here("this PC", "your PC") picks the words for where the page is open
+export const remote = typeof location !== "undefined"     // (none in node, where the tests read this file)
+  && !/^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(location.hostname);
+export const here = (local, away) => (remote ? away : local);
 export const isPhone = () => matchMedia("(max-width: 767px)").matches;
 export const coarse = () => matchMedia("(pointer: coarse)").matches;

@@ -5077,6 +5077,14 @@ def jobs_load(folder: Path) -> int:
     return min(len(found), JOB_KEEP_N)
 
 
+def job_from(job: StreamJob, n: int) -> int:
+    """Where a page coming back to an answer starts reading: at n, the chunks it has.  An answer that ended with an error
+    (RESTARTED) gives a page that had more than its file kept - the last chunks were still buffered when the server
+    stopped - that error, not a bare [DONE] that reads as a whole answer."""
+    last = job.items[-1] if job.done and job.items else None
+    return min(n, len(job.items) - 1) if isinstance(last, dict) and "error" in last else n
+
+
 def jobs_put(job: StreamJob) -> None:
     """Keeps the running answers and the finished ones of the last day (at most JOB_KEEP_N).  A running answer is
     never cancelled here: only the page's Stop ends one early."""
@@ -6546,7 +6554,7 @@ def make_handler(svc: Service):
             except ValueError:
                 start = 0
             self._sse()
-            self._stream_job(job, start)
+            self._stream_job(job, job_from(job, start))
 
         def _job_cancel(self):
             body = self._body()

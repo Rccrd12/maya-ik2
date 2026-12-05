@@ -57,6 +57,31 @@ class Pieces(unittest.TestCase):
             u.check()                                   # within the retry pause: not asked again
             again.assert_not_called()
 
+    def test_no_published_release_is_not_an_unreachable_github(self):
+        """GitHub's 404 for releases/latest: the repository has none published (none yet, or drafts only)."""
+        u = U.Updater("1.1.70")
+        nf = U.urllib.error.HTTPError("https://api.github.com/x", 404, "Not Found", {}, None)
+        with mock.patch.object(U.urllib.request, "urlopen", side_effect=nf):
+            info = u.check(force=True)
+        self.assertEqual((info["error"], info["newer"], info["none_published"]), (None, False, U.REPO))
+        with mock.patch.object(U.urllib.request, "urlopen", side_effect=U.urllib.error.HTTPError("x", 403, "rate limit", {}, None)):
+            info = u.check(force=True)
+        self.assertIn("403", info["error"])
+
+    @unittest.skipUnless(HAVE_GIT, "git is not installed")
+    def test_the_release_remote_is_mantissas_own(self):
+        """A clone of the project Mantissa came from keeps that one as origin and Mantissa's (under its old name too)
+        as another remote: the releases are Mantissa's, and the update fetches from that remote."""
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            add = lambda n, url: subprocess.run(["git", "-C", d, "remote", "add", n, url], check=True)
+            add("origin", "https://github.com/alesha-pro/maya-inkling-mini.git")
+            self.assertEqual(U.release_remote(d), ("origin", "alesha-pro/maya-inkling-mini"))   # (a fork: its own)
+            add("fork", "https://github.com/Rccrd12/maya-inkling-mini.git")
+            self.assertEqual(U.release_remote(d), ("fork", U.REPO))
+            subprocess.run(["git", "-C", d, "remote", "set-url", "origin", "git@github.com:Rccrd12/mantissa.git"], check=True)
+            self.assertEqual(U.release_remote(d), ("origin", U.REPO))
+
     def test_check_off(self):
         with mock.patch.dict(os.environ, {"MANTISSA_UPDATE_CHECK": "0"}), \
                 mock.patch.object(U.urllib.request, "urlopen") as net:

@@ -1,9 +1,9 @@
 // serve/web/sidebar.js - the sidebar (new chat, search, Models, Monitor, Settings; the chats: pinned, in folders, then by day;
 // the model's status and what it saved against its API), a chat's ⋯ menu, and the search dialog.
 import {html, useEffect, useLayoutEffect, useMemo, useRef, useState} from "./preact.js";
-import {MOD, api, ctxfmt, dayGroup, fmt, isPhone, modelName, relTime, store} from "./lib.js";
+import {MOD, api, ctxfmt, dayGroup, fmt, isPhone, modelName, relTime, store, tokfmt} from "./lib.js";
 import {S, confirmDialog, emit, toast} from "./state.js";
-import {chatInstructions, chatTitle, deleteChat, exportChat, moveToFolder, newChat, newFolder, openChat, pinChat,
+import {chatInstructions, chatTitle, ctxMeter, deleteChat, exportChat, moveToFolder, newChat, newFolder, openChat, pinChat,
         renameChat, renameFolder, deleteFolder, toggleFolder} from "./chats.js";
 import {Icon, Kbd, MantissaMark, Menu, MenuItem, MenuLabel, MenuSep, ModelLogo, trapTab, useDismiss} from "./ui.js";
 
@@ -24,13 +24,15 @@ export function status(plain = false) {
   if (live.queued > 0) return {tone: "warn", text: `${live.queued} queued`};
   if (live.state === "reading") {
     const pct = live.prompt_total && !plain ? Math.round((100 * live.prompt_read) / live.prompt_total) : null;
-    return {tone: "info", text: pct != null ? `Reading · ${pct}%` : "Reading"};
+    return {tone: "info", text: pct != null ? `Reading · ${pct}%` : "Reading", word: "Reading", fig: pct != null ? `${pct}%` : ""};
   }
   if (live.state === "generating") {
     const many = live.active > 1 && !plain ? ` · ${live.active} at once` : "";   // (--parallel: answers written together)
-    return {tone: "accent", text: (live.tok_s && !plain ? `Writing · ${fmt(live.tok_s, 1)} tok/s` : "Writing") + many};
+    const fig = live.tok_s && !plain ? `${fmt(live.tok_s, 1)} tok/s` : "";
+    return {tone: "accent", text: (fig ? `Writing · ${fig}` : "Writing") + many, word: "Writing", fig: fig + many};
   }
-  return {tone: "muted", text: ["Idle", plain ? "" : ctx].filter(Boolean).join(" · ")};
+  // (idle and connected: Ready, as the new chat's box and the model's menu say it - one word for one state)
+  return {tone: "ok", text: ["Ready", plain ? "" : ctx].filter(Boolean).join(" · "), word: "Ready", fig: plain ? "" : ctx};
 }
 
 // ------------------------------------------------------------------ a chat's ⋯ menu (in the sidebar and the header)
@@ -63,8 +65,8 @@ function ChatRow({c, indent}) {
   return html`<div class=${`row${cur ? " is-current" : ""}${open ? " is-menu" : ""}`}>
     <button type="button" class=${`row__open${indent ? " row__open--in" : ""}`} title=${chatTitle(c)} aria-current=${cur ? "page" : undefined}
       onClick=${() => openChat(c)}>${chatTitle(c)}</button>
-    ${writing ? html`<span class="row__live" title="An answer is being written" aria-label="Writing"></span>`
-      : c.pinned ? html`<span class="row__pin" title="Pinned"><${Icon} name="pin" sm/></span>` : null}
+    ${writing ? html`<span class="row__end"><span class="row__live" title="An answer is being written" aria-label="Writing"></span></span>`
+      : c.pinned ? html`<span class="row__end row__pin" title="Pinned"><${Icon} name="pin" sm/></span>` : null}
     <button type="button" ref=${btn} class="row__more" aria-label=${`Options for ${chatTitle(c)}`} aria-haspopup="menu"
       aria-expanded=${String(open)} onClick=${() => setOpen(!open)}><${Icon} name="ellipsis" sm/></button>
     <${Menu} open=${open} onClose=${() => setOpen(false)} anchor=${btn} label="Chat options" width=${240}>
@@ -264,19 +266,36 @@ function SavedLine() {
   </div>`;
 }
 
+// the open chat's context: what the header's meter shows, in its figures (2.6K there, so not 2.7k here) - this chat, or
+// the request being answered: what it read in blue, what it wrote in coral - as a bar under the model's state
+function CtxBar() {
+  const c = ctxMeter();
+  if (!c) return null;
+  const live = S.metrics && S.metrics.live, wrote = c.why === "This request" && live && live.generated ? live.generated : 0;
+  const w = (n) => `width:${Math.max(0, Math.min(100, (100 * n) / c.max))}%`;
+  return html`<span class=${`status-card__meter${c.level ? ` is-${c.level}` : ""}`} title=${c.title}>
+    <span class="status-card__bar" aria-hidden="true"><i class="is-read" style=${w(c.tokens - wrote)}></i>${wrote ? html`<i class="is-wrote" style=${w(wrote)}></i>` : null}</span>
+    <span class="status-card__fig"><span>Context <b>${c.approx ? "≈" : ""}${tokfmt(c.tokens)}</b> / ${ctxfmt(c.max)}</span>
+      <span>${fmt(c.pct, c.pct < 10 ? 1 : 0)}%</span></span></span>`;
+}
+
 function StatusCard() {
   const st = status(S.view === "monitor");
   // the model with its files when the setup wrote the config ("Qwen4 35B-A3B · UD-Q4_K_S": the server's model_label)
   const name = S.health.model_label || modelName(S.health.model);
+  const bar = S.view === "monitor" ? null : html`<${CtxBar}/>`;   // (the Monitor's Context card shows it)
+  // (with the bar, the context's size is on it: the state line keeps the state and its figure)
+  const fig = st.word ? (st.word === "Ready" && ctxMeter() && S.view !== "monitor" ? "" : st.fig) : "";
   return html`<div class="side__foot">
     <${SavedLine}/>
-    <div class="status-row">
     <button type="button" class="status-card" onClick=${() => showView("monitor")} aria-label=${`${name}, ${st.text}. Open the Monitor`}>
-      <${ModelLogo} model=${S.health.model}/>
-      <span class="status-card__text"><b title=${S.health.model}>${name}</b>
-        <span class=${`status status--${st.tone}`}><i class="status__dot"></i>${st.text}</span></span>
-    </button>
-    </div></div>`;
+      <span class="status-card__top"><${ModelLogo} model=${S.health.model} size=${34}/>
+        <span class="status-card__text"><b title=${S.health.model}>${name}</b>
+          <span class=${`status status--${st.tone}`}><i class="status__dot"></i>${st.word
+            ? html`<span class="status__word">${st.word}</span>${fig ? html`<span class="status__fig">${fig}</span>` : null}` : st.text}</span></span>
+        <${Icon} name="chevron-right" sm/></span>
+      ${bar}
+    </button></div>`;
 }
 
 // drawer: the phone's chats (app.js's PhonePush), in the page whether open or not - shut, nothing in them is reached
@@ -304,7 +323,8 @@ export function Sidebar({drawer, open}) {
         : html`<button type="button" class="icon-btn" aria-label="Close the sidebar" title="Close the sidebar" onClick=${() => setSide(false)}>
             <${Icon} name="panel-left"/></button>`}
     </div>
-    <button type="button" class="nav-item nav-item--new" onClick=${newChat}><${Icon} name="new-chat"/><span>New chat</span><${Kbd} k=${`${MOD} ⇧ O`}/></button>
+    <button type="button" class="nav-item nav-item--new" onClick=${newChat}><span class="nav-item__plus"><${Icon} name="plus" sm/></span>
+      <span>New chat</span><${Kbd} k=${`${MOD} ⇧ O`}/></button>
     <button type="button" class="nav-item nav-item--search" onClick=${() => { S.search = true; S.drawer = false; emit(); }}>
       <${Icon} name="search"/><span>Search chats</span><${Kbd} k=${`${MOD} K`}/></button>
     <button type="button" class=${`nav-item${S.view === "models" ? " is-current" : ""}`} aria-current=${S.view === "models" ? "page" : undefined}
@@ -320,16 +340,19 @@ export function Sidebar({drawer, open}) {
 }
 
 // ------------------------------------------------------------------ search (Ctrl K)
+// a message as plain words: a code fence's language tag and the Markdown's marks go (`csv`, ```py, ## , **, > , |)
+const plainText = (t) => (t || "").replace(/```[\w+-]*/g, " ").replace(/<\/?think>/g, " ").replace(/[#*`>|~]+|__+/g, " ")
+  .replace(/(^|\s)-{1,}(?=\s)/g, " ").replace(/\s+/g, " ").trim();
 function snippet(c, q) {
   const title = chatTitle(c);
   if (q) {
     for (const m of c.messages) {
-      const t = (m.text || "").replace(/\s+/g, " "), i = t.toLowerCase().indexOf(q);
-      if (i >= 0 && t.trim() !== title) return (i > 30 ? "…" : "") + t.slice(Math.max(0, i - 30), i + 90);
+      const t = plainText(m.text), i = t.toLowerCase().indexOf(q);
+      if (i >= 0 && t !== title) return (i > 30 ? "…" : "") + t.slice(Math.max(0, i - 30), i + 90);
     }
   }
   const a = c.messages.find((m) => m.role === "assistant" && m.text);
-  return [relTime(c.updated), a ? a.text.replace(/[#*`>|_-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) : ""].filter(Boolean).join(" · ");
+  return [relTime(c.updated), a ? plainText(a.text).slice(0, 90) : ""].filter(Boolean).join(" · ");
 }
 export function SearchDialog() {
   const [q, setQ] = useState("");

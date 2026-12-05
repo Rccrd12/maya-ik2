@@ -401,6 +401,7 @@ class _Nvml:
     #  missing or answer NOT_SUPPORTED on an old board: None, as any call that does not answer 0)
     def _readings(self):
         return (("temp", lambda: self._uint("nvmlDeviceGetTemperature", ctypes.c_uint(0))),        # NVML_TEMPERATURE_GPU
+                ("temp_slow", self._temp_slow),
                 ("power", lambda: self._scaled("nvmlDeviceGetPowerUsage", 1000.0)),
                 ("power_limit", lambda: self._scaled("nvmlDeviceGetEnforcedPowerLimit", 1000.0)),
                 ("pcie_gen", lambda: self._uint("nvmlDeviceGetCurrPcieLinkGeneration")),        # drops at idle
@@ -408,6 +409,21 @@ class _Nvml:
                 ("pcie_width", lambda: self._uint("nvmlDeviceGetCurrPcieLinkWidth")),
                 ("pcie_rx_mb", lambda: self._scaled("nvmlDeviceGetPcieThroughput", 1024.0, ctypes.c_uint(1))),  # KB/s
                 ("pcie_tx_mb", lambda: self._scaled("nvmlDeviceGetPcieThroughput", 1024.0, ctypes.c_uint(0))))
+
+    # the card's own heat limit, read once: where its driver starts to slow it down (NVML_TEMPERATURE_THRESHOLD_SLOWDOWN),
+    # else its highest operating temperature (..._GPU_MAX: a laptop card can give that one only) - None: neither given,
+    # and the Monitor keeps its usual 87 °C
+    _hot, _hot_read = None, False
+
+    def _temp_slow(self):
+        if not self._hot_read:
+            self._hot_read = True
+            for kind in (1, 3):
+                v = self._uint("nvmlDeviceGetTemperatureThreshold", ctypes.c_uint(kind))
+                if v and 40 <= v <= 130:        # (a value no card has is no reading)
+                    self._hot = v
+                    break
+        return self._hot
 
     def read(self):
         out = {}
@@ -430,7 +446,7 @@ _SIGS = {
     "nvmlDeviceGetHandleByIndex_v2": [_U, ctypes.POINTER(_D)], "nvmlDeviceGetHandleByIndex": [_U, ctypes.POINTER(_D)],
     "nvmlDeviceGetUtilizationRates": [_D, ctypes.POINTER(_Nvml.Util)],
     "nvmlDeviceGetMemoryInfo": [_D, ctypes.POINTER(_Nvml.Mem)],
-    "nvmlDeviceGetTemperature": [_D, _U, _PU],
+    "nvmlDeviceGetTemperature": [_D, _U, _PU], "nvmlDeviceGetTemperatureThreshold": [_D, _U, _PU],
     "nvmlDeviceGetPowerUsage": [_D, _PU], "nvmlDeviceGetEnforcedPowerLimit": [_D, _PU],
     "nvmlDeviceGetCurrPcieLinkGeneration": [_D, _PU], "nvmlDeviceGetMaxPcieLinkGeneration": [_D, _PU],
     "nvmlDeviceGetCurrPcieLinkWidth": [_D, _PU], "nvmlDeviceGetPcieThroughput": [_D, _U, _PU],
@@ -674,7 +690,7 @@ def free_vram_mib(index=0):
 
 
 # the Monitor's readings of a card, as the reader gives them (mem: mem_used and mem_total; procs: the processes on it)
-READINGS = ("util", "mem_used", "temp", "power", "power_limit", "pcie_gen", "pcie_gen_max", "pcie_width",
+READINGS = ("util", "mem_used", "temp", "temp_slow", "power", "power_limit", "pcie_gen", "pcie_gen_max", "pcie_width",
             "pcie_rx_mb", "pcie_tx_mb", "procs")
 
 
@@ -860,8 +876,11 @@ class Telemetry:
                 g["util"] = sum(u) / len(u) if u else None
                 t = vals("temp")
                 g["temp"] = max(t) if t else None
+                t = vals("temp_slow")
+                g["temp_slow"] = min(t) if t else None
                 s["gpus"] = [{"index": i, "util": r.get("util"), "mem_used": r.get("mem_used"),
-                              "mem_total": r.get("mem_total"), "temp": r.get("temp"), "power": r.get("power"),
+                              "mem_total": r.get("mem_total"), "temp": r.get("temp"),
+                              "temp_slow": r.get("temp_slow"), "power": r.get("power"),
                               "power_limit": r.get("power_limit"), "pcie_gen": r.get("pcie_gen"),
                               "pcie_gen_max": r.get("pcie_gen_max"), "pcie_width": r.get("pcie_width"),
                               "pcie_rx_mb": r.get("pcie_rx_mb")}

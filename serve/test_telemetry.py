@@ -62,6 +62,9 @@ class Fake:
         return 0
     def nvmlDeviceGetTemperature(self, d, s, v):
         return self._v(v, 60 + d.value - 100)
+    def nvmlDeviceGetTemperatureThreshold(self, d, kind, v):
+        # (as a laptop card: no slowdown threshold, its highest operating temperature only)
+        return 3 if kind.value == 1 else self._v(v, 88) if kind.value == 3 else 3
     def nvmlDeviceGetPowerUsage(self, d, v):
         return self._v(v, 150000)
     def nvmlDeviceGetEnforcedPowerLimit(self, d, v):
@@ -129,6 +132,7 @@ class ReaderProcess(unittest.TestCase):
         self.assertEqual((g["util"], g["mem_used"], g["temp"], g["power"], g["power_limit"], g["pcie_gen"],
                           g["pcie_width"], g["pcie_rx_mb"]), (42, 8 << 30, 60, 150.0, 250.0, 4, 16, 2.0))
         self.assertEqual(g["procs"], [[4242, 1 << 30]])
+        self.assertEqual(g["temp_slow"], 88)            # the card's own limit (no slowdown one: its highest operating)
         self.assertEqual(r.call({"op": "pids"})["pids"], [4242])
         self.assertEqual((r.crashes, r.skip), (0, set()))
 
@@ -198,7 +202,8 @@ class ReaderProcess(unittest.TestCase):
 
     # each reading's calls (the info's: name, PCI address; the read's: the rest; the handle: every reading of the card)
     READ_CALLS = {"nvmlDeviceGetUtilizationRates": "util", "nvmlDeviceGetMemoryInfo": "mem_used",
-                  "nvmlDeviceGetTemperature": "temp", "nvmlDeviceGetPowerUsage": "power",
+                  "nvmlDeviceGetTemperature": "temp", "nvmlDeviceGetTemperatureThreshold": "temp_slow",
+                  "nvmlDeviceGetPowerUsage": "power",
                   "nvmlDeviceGetEnforcedPowerLimit": "power_limit", "nvmlDeviceGetCurrPcieLinkGeneration": "pcie_gen",
                   "nvmlDeviceGetMaxPcieLinkGeneration": "pcie_gen_max", "nvmlDeviceGetCurrPcieLinkWidth": "pcie_width",
                   "nvmlDeviceGetPcieThroughput": "pcie_rx_mb", "nvmlDeviceGetComputeRunningProcesses_v3": "procs"}
@@ -271,11 +276,11 @@ class ReaderProcess(unittest.TestCase):
         text = T.readings_report(reader(**{"raise": ["nvmlDeviceGetPowerUsage"]}))
         lines = text.splitlines()
         self.assertEqual(len(lines), 2, text)
-        self.assertTrue(lines[0].startswith("GPU 0 Fake V100 (0000:01:00): 10 of 11 readings given; not given: power; "
+        self.assertTrue(lines[0].startswith("GPU 0 Fake V100 (0000:01:00): 11 of 12 readings given; not given: power; "
                                             "FAILED: power (ValueError: nvmlDeviceGetPowerUsage gave what"), text)
-        self.assertTrue(lines[1].startswith("GPU 1 Fake V100 (0000:02:00): 10 of 11"), text)
+        self.assertTrue(lines[1].startswith("GPU 1 Fake V100 (0000:02:00): 11 of 12"), text)
         ok = T.readings_report(reader())
-        self.assertEqual(ok.splitlines()[0], "GPU 0 Fake V100 (0000:01:00): 11 of 11 readings given")
+        self.assertEqual(ok.splitlines()[0], "GPU 0 Fake V100 (0000:01:00): 12 of 12 readings given")
         crash = T.readings_report(reader(crash=["nvmlDeviceGetCurrPcieLinkGeneration"]))
         self.assertIn("not given: pcie_gen", crash)
         self.assertIn("left out by the reader (crashed or hung it): nvmlDeviceGetCurrPcieLinkGeneration", crash)

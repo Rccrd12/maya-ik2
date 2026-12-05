@@ -35,8 +35,8 @@
   --st-card:#2a2b30;
   --st-inset:#1c1d20;
   --st-hair:#33353b;
-  --st-fill:#2a2b30;
-  --st-fill-hover:#33353b;
+  --st-fill:#313237;        /* (not the card's #2a2b30: a fill must read on a card) */
+  --st-fill-hover:#3a3c42;
   --st-seg-on:#3a3c42;
   --st-ink:#ececee;
   --st-ink-soft:#c9cacf;
@@ -56,6 +56,28 @@
   --st-shadow-pop:0 0 0 1px #393b41,0 16px 40px rgba(0,0,0,.5);
   --st-shadow-soft:0 0 0 1px #393b41,0 6px 18px rgba(0,0,0,.25);
   --st-glass-bar:rgba(33,34,38,.82);
+
+  /* Strumento: the controls are parts of an instrument - a 1px edge, a faint light along the top, tight corners.
+     Every view uses these (with a fallback: var(--mt-r-ctl, 8px)); only this file defines them. */
+  --mt-r-chip:7px;          /* chips, badges, keycaps' holders, small buttons */
+  --mt-r-ctl:8px;           /* buttons, fields, segmented controls, menu items' frame */
+  --mt-r-card:12px;         /* cards, menus, toasts, the status card */
+  --mt-r-dialog:20px;       /* dialogs (the panels keep --mt-panel-r) */
+  --mt-ctl-bg:#26272b; --mt-ctl-bg-hover:#2c2d32; --mt-ctl-bg-press:#212226;
+  --mt-ctl-bd:#3a3c42; --mt-ctl-bd-hover:#4d4f56;
+  --mt-ctl-hi:inset 0 1px 0 rgba(255,255,255,.04);   /* the top light */
+  --mt-ctl-lift:0 1px 1px rgba(0,0,0,.18);           /* and the shadow under a raised control */
+  --mt-ctl-press:inset 0 1px 2px rgba(0,0,0,.28);
+  --mt-quiet-hover:rgba(255,255,255,.055); --mt-quiet-press:rgba(255,255,255,.035);
+  --mt-dis-bg:#242529; --mt-dis-bd:#2e3035; --mt-dis-ink:#5f6168;
+  --mt-edge:#393b41;        /* a card's, a menu's, a field's edge */
+  --mt-ink-faint:#7e8088;   /* section labels, units, counts */
+  /* the primary button: the accent as a lit key (light: darker, so its white text reads, 4.6:1 and more) */
+  --mt-pri-top:#ff9567; --mt-pri-bot:#ff8350; --mt-pri-bd:#e2693a; --mt-pri-hi:rgba(255,255,255,.3); --mt-pri-ink:#1f130d;
+  --mt-pri-hover-top:#ffa47c; --mt-pri-hover-bot:#ff9161; --mt-pri-press-top:#f27a48; --mt-pri-press-bot:#f57f4d;
+  --mt-danger-bd:rgba(251,113,133,.38); --mt-danger-bd-hover:rgba(251,113,133,.6);
+  /* keycaps */
+  --mt-kbd-bg:#1c1d20; --mt-kbd-bd:#3a3c42; --mt-kbd-ink:#b5b7bd;
 }
 [data-theme="light"]{
   --mt-ground:#e9eaee;
@@ -63,12 +85,31 @@
   --st-surface:#ffffff; --st-surface-2:#f1f2f5; --st-surface-3:#e4e5ea;
   --st-open:#f1f2f5; --st-glass-hover:#f5f6f8;
   --st-line:#ebecf0; --st-line-strong:#dcdde3;
-  --st-card:#f4f5f7; --st-inset:#ffffff; --st-hair:#e6e7ec; --st-fill:#eff0f3; --st-fill-hover:#e5e6eb; --st-seg-on:#ffffff;
+  --st-card:#f4f5f7; --st-inset:#ffffff; --st-hair:#e6e7ec; --st-fill:#eaebef; --st-fill-hover:#e0e1e6; --st-seg-on:#ffffff;
   --st-ink:#17181b; --st-ink-soft:#3a3c42; --st-ink-muted:#65676f;
   --st-accent:#e8602f; --st-accent-2:#ff8a5b; --st-accent-hover:#d4531f; --st-accent-ink:#ffffff;
-  --st-accent-text:#c24a1a; --st-accent-tint:#fdece4; --st-focus:#e8602f;
+  --st-accent-text:#b4431a; --st-accent-tint:#fdece4; --st-focus:#e8602f;
   --st-code-bg:#1c1d20; --st-code-head:#25262a;
   --st-glass-bar:rgba(255,255,255,.82);
+  /* (:root above sets these for the dark theme with the same weight as tokens.css' light block, and comes later: so the
+     light theme names them again, or it gets the dark ones - black shadows, a pale green on white) */
+  --st-ok:#10b981; --st-ok-tint:#e7f8f1; --st-ok-text:#047857;
+  --st-shadow-pop:0 0 0 1px #dcdde3,0 12px 32px rgba(24,24,29,.12);
+  --st-shadow-soft:0 0 0 1px #ebecf0,0 4px 14px rgba(24,24,29,.06);
+
+  --mt-ctl-bg:#ffffff; --mt-ctl-bg-hover:#f8f8fa; --mt-ctl-bg-press:#eff0f3;
+  --mt-ctl-bd:#d9dae0; --mt-ctl-bd-hover:#c3c5cc;
+  --mt-ctl-hi:inset 0 1px 0 rgba(255,255,255,.7);
+  --mt-ctl-lift:0 1px 2px rgba(24,24,29,.06);
+  --mt-ctl-press:inset 0 1px 2px rgba(24,24,29,.12);
+  --mt-quiet-hover:rgba(23,24,27,.05); --mt-quiet-press:rgba(23,24,27,.08);
+  --mt-dis-bg:#f4f5f7; --mt-dis-bd:#e6e7ec; --mt-dis-ink:#a6a8b0;
+  --mt-edge:#dcdde3;
+  --mt-ink-faint:#6f717a;
+  --mt-pri-top:#c94a1b; --mt-pri-bot:#bf4519; --mt-pri-bd:#a93d16; --mt-pri-hi:rgba(255,255,255,.22); --mt-pri-ink:#ffffff;
+  --mt-pri-hover-top:#cc4b1c; --mt-pri-hover-bot:#c4471a; --mt-pri-press-top:#b8421a; --mt-pri-press-bot:#bf4519;
+  --mt-danger-bd:rgba(225,29,72,.35); --mt-danger-bd-hover:rgba(225,29,72,.55);
+  --mt-kbd-bg:#f7f7f9; --mt-kbd-bd:#d9dae0; --mt-kbd-ink:#4a4c53;
 }
 
 /* ---------------------------------------------------------------- the panels: sidebar and page float on the ground */
@@ -81,54 +122,73 @@ html, body { background: var(--mt-ground); }
   .chat-head { height: 64px; padding: 0 14px 0 16px; border-bottom: 1px solid var(--st-line); }
 }
 
-/* ---------------------------------------------------------------- the sidebar */
+/* ---------------------------------------------------------------- the sidebar (rows, labels, the status card: app.css) */
 .side__brand { font-weight: 800; letter-spacing: -.015em; }
 .mantissa-mark { display: block; flex: none; }
-.side .row, .side .nav-item { border-radius: var(--st-r-row); }
-.side .row.is-current, .side .nav-item.is-current, .side .nav-item[aria-current="page"] { background: var(--st-open); font-weight: 700; }
-.side__label { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #7e8088; padding-top: 14px; }
-[data-theme="light"] .side__label { color: var(--st-ink-muted); }
-.side__foot { border-top: 0; padding-top: 10px; }
-.side .status-card { border-radius: 18px; background: var(--st-card); }
+.side__foot { border-top: 0; }
 
 /* ---------------------------------------------------------------- the page's header */
-.model-btn { height: 40px; padding: 0 14px; border-radius: var(--st-r-pill); background: var(--st-fill); font-size: 15px; font-weight: 700; }
+/* (the phone's model button; wider, the model and its context are one capsule: app.css .head-cap) */
+.model-btn { height: 40px; padding: 0 14px; border-radius: var(--mt-r-ctl, 8px); background: var(--st-fill); font-size: 15px; font-weight: 700; }
 .model-btn:hover, .model-btn.is-open { background: var(--st-fill-hover); }
-.meter { height: 40px; padding: 0 14px; border-radius: var(--st-r-pill); background: var(--st-fill); color: var(--st-ink-soft);
-         font-family: var(--st-font-mono); font-size: 12px; }
 .chat-head .icon-btn { border-radius: var(--st-r-md); }
+.chat--empty .chat-head { border-bottom-color: transparent; }   /* (a new chat: nothing scrolls under it) */
 
 /* ---------------------------------------------------------------- messages */
-.you__bubble { border-radius: 22px 22px 8px 22px; background: var(--st-surface-2); padding: 12px 18px; }
+.you__bubble { border-radius: 22px 22px 6px 22px; background: var(--st-surface-2); padding: 12px 18px; }
 .answer { color: var(--st-ink); }
-.think > summary { border-radius: var(--st-r-pill); border: 1px solid var(--st-line-strong); margin-left: 0; padding: 0 12px; }
+/* a code block (md.js): the language and how many lines on its head, the copy a labelled key; the lines numbered in a
+   gutter that stays put when the code scrolls sideways (gone when the lines wrap, and on a phone) */
+.code { position: relative; border: 0; border-radius: var(--mt-r-card, 12px); }
+.code::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--st-line); pointer-events: none; }
+[data-theme="light"] .code::after { display: none; }
+.code__head { justify-content: flex-start; height: 42px; padding: 0 7px 0 14px; background: var(--st-code-head); font-size: 12.5px; color: var(--st-code-dim); }
+.code__lang { font-weight: 700; color: var(--st-code-ink); }
+.code__lines { margin-left: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.code__actions { margin-left: auto; }
+.code__btn { border-radius: var(--mt-r-ctl, 8px); }
+.code__btn--label { margin-left: 4px; padding: 0 10px; background: rgba(255, 255, 255, .07); color: var(--st-code-ink); font-weight: 650; }
+.code__writing { display: inline-flex; align-items: center; gap: 7px; padding-right: 8px; color: var(--st-accent-text); font-weight: 650; }
+.code__writing .spin { color: var(--st-accent); }
+[data-theme="light"] .code__writing { color: var(--st-accent-2); }
+.code__body { display: flex; max-height: 70vh; overflow: auto; }
+.code__body > pre { flex: 1 0 auto; min-width: 0; max-height: none; overflow: visible; padding: 16px 18px; }
+.code__gut { position: sticky; left: 0; z-index: 1; flex: none; min-width: 38px; padding: 16px 2px 16px 16px; background: var(--st-code-bg);
+             color: #55585f; font-family: var(--st-font-mono); font-size: 13.5px; line-height: 1.62; text-align: right; white-space: pre; user-select: none; }
+.code__body > pre, .code__body > pre code { line-height: 1.62; }
+.code.is-wrapped .code__gut { display: none; }
+.code.is-wrapped .code__body > pre { flex: 1 1 auto; }
+@media (max-width: 640px) { .code__gut, .code__lines { display: none; } .code__body > pre { padding: 14px; font-size: 12.5px; } }
+.set-block .code__gut { display: none; }
 
 /* ---------------------------------------------------------------- the message box */
+/* (its look is app.css' own, in the Strumento tokens; the light theme: the box white on the page, its model strip and the
+   cards inside it the card's grey) */
 .chat__dock::before { background: linear-gradient(to bottom, transparent, var(--st-bg)); }
-.composer { background: var(--st-card); border: 1px solid var(--st-line-strong); border-radius: 26px; padding: 10px;
-            box-shadow: 0 10px 30px rgba(0,0,0,.18); }
-.composer:focus-within { border-color: color-mix(in srgb, var(--st-accent) 55%, transparent); }
-.composer .icon-btn--round { border: 1px solid var(--st-line-strong); }
-.think-chip { height: 36px; border: 1px solid var(--st-line-strong); background: transparent; font-weight: 600; }
-.think-chip:hover, .think-chip.is-open { background: var(--st-fill-hover); }
-.send { width: 40px; height: 40px; }
-.chip { border-radius: var(--st-r-pill); }
-.chip--file { border-radius: 14px; }
+[data-theme="light"] .composer { background: var(--st-surface); box-shadow: var(--mt-ctl-hi, none), 0 1px 2px rgba(24,24,29,.04), 0 8px 26px rgba(24,24,29,.07); }
+[data-theme="light"] .composer:focus-within { box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-accent) 10%, transparent), 0 8px 26px rgba(24,24,29,.07); }
+[data-theme="light"] .cstrip { background: var(--st-card); }
+[data-theme="light"] .file-card, [data-theme="light"] .stat-tile { background: var(--st-card); box-shadow: none; }
+[data-theme="light"] .think-pop__track { background: var(--st-fill); box-shadow: none; }
+[data-theme="light"] .cstrip__logo, [data-theme="light"] .model-menu__card .model-logo, [data-theme="light"] .head-cap__model .model-logo {
+  background: var(--st-surface); box-shadow: inset 0 0 0 1px var(--st-line-strong); }
 
-/* ---------------------------------------------------------------- controls everywhere */
-.btn { border-radius: var(--st-r-pill); font-weight: 700; }
+/* ---------------------------------------------------------------- controls everywhere: Strumento's corners (components.css) */
 .field, .input, input[type="text"], input[type="search"], input[type="password"], input[type="number"], input[type="url"], select, textarea.field {
-  border-radius: 14px; }
-.menu, .popover { border-radius: 18px; }
-.dialog { border-radius: 28px; }
-.toast { border-radius: 18px; }
+  border-radius: var(--mt-r-ctl); }
+.chip:not(.chip--file) { border-radius: var(--mt-r-chip); }   /* (a chip is not a pill: only the switch and status dots are) */
 
-/* the sidebar's first two rows: New chat as the accent's button, Search as a rounded field */
-.side .nav-item--new { height: 46px; margin: 2px 0 8px; justify-content: center; gap: 8px; border-radius: 16px;
-                       background: var(--st-accent-tint); color: var(--st-accent-text); font-weight: 800; font-size: 15px; }
-.side .nav-item--new > span { flex: none; }
-.side .nav-item--new .kbd { display: none; }
-.side .nav-item--new:hover { background: color-mix(in srgb, var(--st-accent) 24%, transparent); }
-.side .nav-item--search { height: 42px; margin-bottom: 8px; border-radius: var(--st-r-pill); background: var(--st-fill); color: var(--st-ink-muted); }
-.side .nav-item--search:hover { background: var(--st-fill-hover); color: var(--st-ink); }
-.side .nav-item--search .st-icon { color: var(--st-ink-muted); }
+/* the sidebar's first two rows: New chat a raised key with a coral + and its keycaps; Search a field with Ctrl K */
+.side .nav-item--new { height: 40px; margin: 0 0 8px; gap: 10px; padding: 0 7px 0 6px; border: 1px solid var(--mt-ctl-bd); border-radius: 10px;
+                       background: var(--mt-ctl-bg); box-shadow: var(--mt-ctl-hi), var(--mt-ctl-lift); color: var(--st-ink); font-size: 14.5px; font-weight: 800; }
+.side .nav-item--new:hover { background: var(--mt-ctl-bg-hover); border-color: var(--mt-ctl-bd-hover); }
+.side .nav-item--new:active { background: var(--mt-ctl-bg-press); box-shadow: var(--mt-ctl-press); }
+.nav-item > .nav-item__plus { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border: 1px solid var(--mt-pri-bd); border-radius: var(--mt-r-chip);
+                  background: linear-gradient(var(--mt-pri-top), var(--mt-pri-bot)); box-shadow: inset 0 1px 0 var(--mt-pri-hi); color: var(--mt-pri-ink); }
+.nav-item__plus .st-icon { --st-icon-stroke: 2.2; }
+.side .nav-item--new .kbd { opacity: 1; }
+.side .nav-item--search { height: 36px; margin-bottom: 10px; gap: 9px; padding: 0 7px 0 10px; border: 1px solid var(--mt-edge); border-radius: var(--mt-r-ctl);
+                          background: var(--st-inset); color: var(--mt-ink-faint); font-weight: 500; }
+.side .nav-item--search:hover { background: var(--st-inset); border-color: var(--mt-ctl-bd-hover); color: var(--st-ink-muted); }
+.side .nav-item--search > .st-icon { color: var(--mt-ink-faint); }
+.side .nav-item--search .kbd { opacity: 1; }

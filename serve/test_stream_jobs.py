@@ -126,6 +126,15 @@ class StreamJobFiles(StreamJobs.__bases__[0]):
         self.assertEqual([c.get("i") for c in items[:2]], [0, 1])
         self.assertEqual(items[-1]["error"]["message"], S.RESTARTED)
 
+    def test_a_page_that_read_past_the_file_still_gets_the_note(self):
+        f = self.dir / "chatcmpl-past.jsonl"
+        f.write_text('{"id": "x", "i": 0}\n{"id": "x", "i": 1}\n', encoding="utf-8")   # (the page had read 5)
+        self.restart()
+        job = S.JOBS["chatcmpl-past"]
+        self.assertEqual(S.job_from(job, 5), 2)
+        self.assertEqual(job.wait(S.job_from(job, 5), 0)[0][0]["error"]["message"], S.RESTARTED)
+        self.assertEqual(S.job_from(job, 1), 1)
+
     def test_old_files_and_strange_names_are_removed_and_eviction_deletes_the_file(self):
         import os
         old = self.dir / "chatcmpl-old.jsonl"

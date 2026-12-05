@@ -11,7 +11,8 @@ function saveFolders() { store.set("folders", S.folders); store.set("folders-ope
 export const titleOf = (msgs) => {
   const u = msgs.find((m) => m.role === "user" && (m.text || (m.files || []).length));
   const t = u ? (u.text || (u.files || []).map((f) => f.name).join(", ")) : "";
-  return t.replace(/\s+/g, " ").trim().slice(0, 60) || "New chat";
+  const w = t.replace(/\s+/g, " ").trim();      // (cut at a word, with "…": not "…e restituis")
+  return (w.length > 60 ? `${w.slice(0, 60).replace(/\s+\S*$/, "")}…` : w) || "New chat";
 };
 export const chatTitle = (c) => c.title || (c.messages.length ? titleOf(c.messages) : "New chat");
 export function newChatObj() {
@@ -380,9 +381,11 @@ export async function answer(resumeJob = null) {
   let m;
   if (resumeJob) {
     m = messages[messages.length - 1];
-    Object.assign(m, {text: "", reasoning: "", tools: [], error: undefined, meta: undefined, speed: undefined, stopped: undefined, _n: undefined, _t0: undefined});
+    Object.assign(m, {text: "", reasoning: "", tools: [], error: undefined, errorAfter: undefined, meta: undefined, speed: undefined,
+                      stopped: undefined, _n: undefined, _nr: undefined, _t0: undefined, _th0: undefined});
   } else {
-    m = {id: uid(), role: "assistant", text: "", reasoning: "", time: Date.now()};
+    // (level: the thinking level it was asked with, for its reasoning's card)
+    m = {id: uid(), role: "assistant", text: "", reasoning: "", time: Date.now(), level: thinkingOf(chat)};
     messages.push(m);
   }
   const controller = new AbortController();
@@ -452,7 +455,7 @@ export async function answer(resumeJob = null) {
           m.pending = true;
           saveChat(chat);                                     // a reload can take this answer back up
         }
-        if (j.error) { finished = true; throw new Error(j.error.message || "the engine reported an error"); }
+        if (j.error) { finished = true; throw Object.assign(new Error(j.error.message || "the engine reported an error"), {engine: true}); }
         if (j.usage) usage = j.usage;
         if (j.timings) m.timings = j.timings;
         if (j.strata_mcp) { onTool(m, j.strata_mcp); emit(); }
@@ -464,7 +467,8 @@ export async function answer(resumeJob = null) {
         }
         if (d.reasoning_content) {
           if (!firstAt) firstAt = performance.now();
-          if (!thinkStart) thinkStart = performance.now();
+          if (!thinkStart) m._th0 = thinkStart = performance.now();      // (the reasoning's card: its clock)
+          m._nr = (m._nr || 0) + 1;                                      // (and its tokens so far)
           if (lastTool && m.reasoning && lastTool.rat === m.reasoning.length) m.reasoning += TOOL_ROUND_SEP;
           m.reasoning += d.reasoning_content;
         }
@@ -497,7 +501,9 @@ export async function answer(resumeJob = null) {
           if (finished) return;
         }
       } catch (e2) {
-        if (e2.name === "AbortError" || e2 === gone) throw e2;
+        // (the answer's own error, as "Mantissa restarted before this answer ended": to the answer, not retried - else
+        // the next try found nothing more and the cut answer ended as if whole)
+        if (e2.name === "AbortError" || e2 === gone || e2.engine) throw e2;
         /* still offline: try again */
       }
       // (checked after a try, not before one: a page woken from a long sleep tries once before it gives up)
@@ -531,8 +537,10 @@ export async function answer(resumeJob = null) {
     else if (keep) {
       m.error = `The connection to the answer was lost (${e.message || e}). Come back to this page or reload it to take ` +
                 "the answer up again - it runs to its end on the server, which keeps it for a day.";
-      toast("error", "Connection lost", m.error, 6000);
-    } else { m.error = e.message || String(e); toast("error", "The request failed", m.error, 6000); }
+      if (chat !== S.current) toast("error", "Connection lost", m.error, 6000);
+    } else { m.error = e.message || String(e); if (chat !== S.current) toast("error", "The request failed", m.error, 6000); }
+    // (a toast only for a chat not on screen: the open one shows the error under its answer, with Try again)
+    if (m.error && m.time) m.errorAfter = Math.round((Date.now() - m.time) / 100) / 10;   // (the error's "after 2.9 s")
   }
   if (S.hint && !S.reload) S.hint = "";
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
@@ -542,7 +550,7 @@ export async function answer(resumeJob = null) {
   for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
   const secs = firstAt ? (performance.now() - firstAt) / 1000 : 0;
   m.meta = answerMeta(m, n, secs);
-  delete m._n; delete m._t0;
+  delete m._n; delete m._nr; delete m._t0; delete m._th0;
   m.speed = n ? speedOf(m, n, secs, usage, !resumeJob) : undefined;
   if (keep) m.lost = true;                         // (pending and its id stay: resumePending(true) takes it up later)
   else { delete m.pending; delete m.job; delete m.lost; }
@@ -551,7 +559,8 @@ export async function answer(resumeJob = null) {
   S.busy = null;
   saveChat(chat);
   emit();
-  if (chat === S.current) { scrollDown(); updateCtxMeter(); }
+  // (after the page has drawn the answer's bar - copy, regenerate, its numbers - so the chat follows it down to them)
+  if (chat === S.current) { requestAnimationFrame(() => scrollDown()); updateCtxMeter(); }
   resumePending();                                 // the open chat's answer cut off by a reload, now that none runs
 }
 // after a reload: an answer the page was streaming when it went away is taken back up from the server; one whose
