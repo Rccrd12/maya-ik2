@@ -68,3 +68,6 @@ build-vision.bat
 /third_party/*.zip
 
 /data/vram-room.json
+
+# tools/tier_bench.py: the rows measured on this PC
+/tier-bench/

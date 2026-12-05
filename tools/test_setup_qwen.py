@@ -293,7 +293,7 @@ class Qwen4(unittest.TestCase):
         self.assertAlmostEqual(mantissa.qwen_kv_gb(131072, kv="q4_0"), 0.86, places=2)
 
     def test_config(self):
-        """Its measured settings: windows of 2 with the MTP drafter, prompts in chunks of 2048, the n-gram table read
+        """Its measured settings: windows of 2 with the MTP drafter, prompts in the chunks the cache lends, the n-gram table read
         unbuffered with 256 rows in flight, the experts all in RAM when they fit, INT8 KV with the resident cells; the
         card's thinking-mode sampling and its template's default effort, high."""
         d = self.d / "Qwen4-35B-A3B-UD-Q4_K_S"
@@ -313,7 +313,7 @@ class Qwen4(unittest.TestCase):
         self.assertEqual([val(k) for k in ("--spec", "--prefill", "--ple-io", "--ple-inflight", "--experts-from-gguf",
                                            "--kv", "--kv-resident", "--max-context", "--mtp", "--vram-reserve-mib",
                                            "--adapt-every", "--adapt-swaps", "--cuda-loading")],
-                         ["2", "2048", "direct", "256", "auto", "int8", "20480", "65536", str(pack / "mtp"), "1200",
+                         ["2", "auto", "direct", "256", "auto", "int8", "20480", "65536", str(pack / "mtp"), "1200",
                           "1", "24", "lazy"])
         self.assertEqual(args.count("--vram-reserve-mib"), 1)
         self.assertEqual(args.count("--spec"), 1)
@@ -337,6 +337,96 @@ class Qwen4(unittest.TestCase):
         args = json.loads(p.read_text())["args"]
         self.assertEqual((val("--kv"), val("--kv-streaming"), args.count("--kv")), ("q4_0", "off", 1))
         self.assertNotIn("--kv-resident", args)
+
+
+class Tiers(unittest.TestCase):
+    """The settings by the card's VRAM (qwen4_tier): 6 GB a 32K context, 900 MiB of reserve and the prompt chunk
+    the cache can lend; 8-12 GB 64K, also with that chunk (measured on the 8 GB laptop); 16 GB and more 128K in chunks
+    of 2048; under 5.5 GiB the setup stops."""
+
+    def test_rows(self):
+        row = lambda v: (lambda t: (t["context"], t["reserve_mib"], t["prefill"], t["small"]))(mantissa.qwen4_tier(v))  # noqa: E731
+        self.assertEqual(row(4.0), (32768, 900, "auto", True))
+        self.assertEqual(row(6.0), (32768, 900, "auto", False))
+        self.assertEqual(row(8151 / 1024), (65536, 1200, "auto", False))
+        self.assertEqual(row(12.0), (65536, 1200, "auto", False))
+        self.assertEqual(row(16.0), (131072, 1200, "2048", False))
+        self.assertEqual(row(24.0), (131072, 1200, "2048", False))
+        self.assertEqual(row(0.0), (65536, 1200, "auto", False))      # (not known: the measured row)
+
+    def test_vram(self):
+        self.assertEqual(mantissa.qwen4_vram_gib([{"vram_gb": 8.0}, {"vram_gb": 6.0}]), 14.0)
+        self.assertEqual(mantissa.qwen4_vram_gib([{"vram_gb": 64.0, "unified_memory": True}]), 0.0)
+
+    def test_ballast(self):
+        """MANTISSA_BALLAST_MIB (a test: the engine holds that much VRAM) counts as a smaller card, from --env or the
+        environment."""
+        a = type("A", (), dict(env=["MANTISSA_BALLAST_MIB=2048"]))()
+        self.assertEqual(mantissa.ballast_gib(a), 2.0)
+        with patch.dict(os.environ, {"MANTISSA_BALLAST_MIB": "4096"}):
+            self.assertEqual(mantissa.ballast_gib(type("A", (), dict(env=[]))()), 4.0)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MANTISSA_BALLAST_MIB", None)
+            self.assertEqual(mantissa.ballast_gib(type("A", (), dict(env=[]))()), 0.0)
+
+    def test_small_gpu(self):
+        """A 6 GB card goes on; under QWEN4_MIN_VRAM_GIB (a 4 GB card, where the engine does not start) it stops."""
+        with patch.object(mantissa, "fail", side_effect=SystemExit):
+            mantissa.check_small_gpu(None, 6.0)
+            mantissa.check_small_gpu(None, 0.0)                         # (unknown: not stopped)
+            with self.assertRaises(SystemExit):
+                mantissa.check_small_gpu(None, 3.96)
+
+    def test_config(self):
+        """A 6 GB card's config: --prefill auto and 900 MiB; a config before with the old default 1200 does not hold
+        it there, a reserve set by hand is kept, --vram-reserve-mib on the command line wins."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        pack = d / "m" / "pack"
+        (pack / "tokenizer").mkdir(parents=True)
+        A = lambda r=None: type("A", (), dict(port=None, env=[], host=None, api_key=None, vram_reserve_mib=r))()  # noqa: E731
+        pc = {"gpus": [{"index": 0, "vram_gb": 6.0}]}
+
+        def write(a):
+            with patch.object(mantissa, "ROOT", d), patch.object(mantissa, "write_run_script", lambda *x: d / "run"), \
+                    patch.object(mantissa, "ok"):
+                p = mantissa.write_config_qwen(a, pc, {}, pack, d / "x.gguf", 32768, d, d / "m", None, Q4, d / "y.gguf")
+            args = json.loads(p.read_text())["args"]
+            return p, args[args.index("--prefill") + 1], args[args.index("--vram-reserve-mib") + 1]
+
+        p, prefill, reserve = write(A())
+        self.assertEqual((prefill, reserve), ("auto", "900"))
+        c = json.loads(p.read_text())
+        c["args"][c["args"].index("--vram-reserve-mib") + 1] = "1200"     # (an older setup's default)
+        p.write_text(json.dumps(c))
+        self.assertEqual(write(A())[2], "900")
+        c["args"][c["args"].index("--vram-reserve-mib") + 1] = "1500"     # (set by hand)
+        p.write_text(json.dumps(c))
+        self.assertEqual(write(A())[2], "1500")
+        self.assertEqual(write(A(700))[2], "700")
+
+
+class TierBench(unittest.TestCase):
+    def test_tier_config(self):
+        """tools/tier_bench.py: an 8 GB card's config acting as a 6 and a 4 GB one - the tier's settings, the KV for
+        that card and the ballast that holds the rest; as itself, the config as it is (an old ballast dropped)."""
+        import tier_bench
+        cfg = {"args": ["--native", "x", "--max-context", "65536", "--vram-reserve-mib", "1200", "--prefill", "2048",
+                        "--kv", "int8", "--kv-resident", "20480"], "env": {"MANTISSA_BALLAST_MIB": "512", "A": "1"}}
+        six = tier_bench.tier_config(cfg, 5.96, 7.96)
+        a = six["args"]
+        val = lambda k: a[a.index(k) + 1] if k in a[:-1] else None  # noqa: E731
+        t = mantissa.qwen4_tier(5.96)
+        kv, resident = mantissa.qwen4_kv(t["context"], 5.96)
+        self.assertEqual((val("--max-context"), val("--vram-reserve-mib"), val("--prefill"), val("--kv")),
+                         (str(t["context"]), str(t["reserve_mib"]), t["prefill"], kv))
+        self.assertEqual(val("--kv-resident"), str(resident) if resident else None)
+        self.assertEqual(a.count("--max-context"), 1)
+        self.assertEqual(six["env"], {"A": "1", "MANTISSA_BALLAST_MIB": "2048"})
+        same = tier_bench.tier_config(cfg, 7.96, 7.96)
+        self.assertEqual(same["args"], cfg["args"])
+        self.assertEqual(same["env"], {"A": "1"})
+        self.assertEqual(cfg["env"]["MANTISSA_BALLAST_MIB"], "512")     # (the installed config untouched)
 
 
 if __name__ == "__main__":

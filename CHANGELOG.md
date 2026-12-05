@@ -34,3 +34,23 @@ Qwen4-35B-A3B (on `mantissa`, with its 2-bit MTP drafter).
   an earlier version's.
 - **Docs** are rewritten for the two models: [docs/MODELS.md](docs/MODELS.md), [docs/SETUP.md](docs/SETUP.md),
   [docs/SETTINGS.md](docs/SETTINGS.md).
+
+Qwen4-35B-A3B on smaller cards:
+
+- **The setup chooses by the card's VRAM** the context (32K under 7 GiB, 64K up to 14.5 GiB, 128K above), the VRAM
+  kept free (`--vram-reserve-mib`: 900 MiB on 6 GB cards, 1200 above) and the prompt chunk (`--prefill auto` up to
+  12 GB: on 8 GB an 8192-token prompt read 27-31% faster than in chunks of 2048; 2048 from 16 GB, not measured). A config from before with the old default reserve 1200 gets the new one; a reserve set by hand stays.
+  `--vram-reserve-mib` on the command line is now applied (it was read and ignored).
+- **A GPU under 5.5 GiB:** the setup stops before anything is built and points to Inkling 2 Mini. Qwen4 does not
+  start there (an 8 GB card acting as a 4 GB one: its fixed weights took the VRAM, the head found none).
+- **The engine on a small card:** the server's prompt chunk is halved until its buffers fit the free VRAM (the start
+  failed before), and so is `generate`'s, no bigger than the prompt (a 300-token prompt with a cache too small to
+  lend stopped with "device buffers ... do not fit"); with no expert cache the adaptive tier stays off (it crashed) and the prompt path no longer asks
+  for 1.5 GiB. When the weights do not fit, the message says how much VRAM was free.
+  After a prompt that ran out of VRAM the next conversation no longer stops the engine (CUDA's error from the failed
+  allocation was left set; the engine's exit then hung, 34 minutes in a field test).
+- **A small expert cache lends the prompt more:** it keeps an eighth of its slots (at most 128, as before) and
+  `--prefill auto` also tries chunks of 768 and 1536. A 6 GB card (318 slots) read prompts in chunks of 512 at
+  491-523 tok/s; now in chunks of 1024 at 784-817 (measured on 8 GB acting as 6). 8 GB and up choose as before.
+- **`tools/tier_bench.py`** measures the 8 and 6 GB rows (or any other) on one 8 GB card (`MANTISSA_BALLAST_MIB` holds the rest
+  of the VRAM), and with `--ram-gib 16` in a 16 GB PC.

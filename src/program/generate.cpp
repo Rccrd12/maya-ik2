@@ -1703,10 +1703,32 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "mantissa generate: %s\n", err.c_str());
         return 1;
     }
+    // MANTISSA_BALLAST_MIB (tests): that much of CUDA0's VRAM taken before anything loads and kept for the run, so a
+    // bigger card acts as a smaller one (an 8 GB laptop with 2400 as a ~6 GB card, 4200 as a 4 GB one) - the expert
+    // cache, the prompt chunk and the KV choice then size themselves as on that card.  Written once, so that under
+    // WDDM it is resident and counted (an allocation is not, until it is touched).  The same as mantissa-ik2's
+    // IK2_BALLAST_MIB.
+    if (const char* bm = std::getenv("MANTISSA_BALLAST_MIB"); bm != nullptr && std::atoll(bm) > 0) {
+        void* ballast = nullptr;
+        const size_t bb = (size_t) std::atoll(bm) << 20;
+        if (cudaMalloc(&ballast, bb) != cudaSuccess || cudaMemset(ballast, 0, bb) != cudaSuccess ||
+            cudaDeviceSynchronize() != cudaSuccess) {
+            std::fprintf(stderr, "mantissa generate: MANTISSA_BALLAST_MIB=%s: not that much VRAM free\n", bm);
+            return 1;
+        }
+        size_t fb = 0, tb = 0;
+        cudaMemGetInfo(&fb, &tb);
+        std::fprintf(stderr, "mantissa generate: MANTISSA_BALLAST_MIB: %s MiB of CUDA0 taken for the run, %lld MiB "
+                             "left free\n", bm, (long long) (fb >> 20));
+    }
     void* arena = nullptr;
     if (cudaMalloc(&arena, pool_bytes) != cudaSuccess) {
-        std::fprintf(stderr, "mantissa generate: cudaMalloc(%llu) for the weight arena failed\n",
-                     (unsigned long long) pool_bytes);
+        size_t fb = 0, tb = 0;
+        cudaMemGetInfo(&fb, &tb);
+        std::fprintf(stderr, "mantissa generate: cudaMalloc(%llu) for the weight arena failed (%lld MiB of VRAM free): "
+                             "this GPU has too little VRAM for the model's dense weights - close the programs using "
+                             "it, or use a GPU with more VRAM\n",
+                     (unsigned long long) pool_bytes, (long long) (fb >> 20));
         return 1;
     }
     strata::core::WeightTable wt;
@@ -2367,7 +2389,7 @@ int main(int argc, char** argv) {
         int64_t slots = ((int64_t) free_b - reserve) / (int64_t) strata::kernels::cpu::expert_layout().max_blob;
         if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
         // A serve on a small card (8 GB): with borrowing the cache is meant to lend the prompt path its buffers, but
-        // a cache of few slots cannot (lend_slots + 128 slots), and the prompt path then allocates them on top - after
+        // a cache of few slots cannot (lend_slots + the slots it keeps, lend_keep), and the prompt path then allocates them on top - after
         // the cache took everything above the reserve.  Together with the verify window, that left ~100 MiB free, and
         // what a first request creates later (cuBLAS state, window graphs: ~100 MiB measured) ran the card out of
         // memory - "verify arena does not fit", cuBLAS status 14, "round capture".  So when the buffers will be the
@@ -2378,13 +2400,14 @@ int main(int argc, char** argv) {
             const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
             auto k_for = [&](int64_t c) { return ((int64_t) strata::prefill::Prefill::bytes_needed(g, ss, c) + blob - 1) / blob; };
             auto can_lend = [&](int64_t sl) {
+                const int64_t keep = std::min<int64_t>(128, std::max<int64_t>(16, sl / 8));   // (as lend_keep below)
                 if (o.prefill_auto) {
-                    for (const int64_t c : {8192, 6144, 4096, 3072, 2048, 1024, 512, 256})
-                        if (k_for(c) + 128 <= sl && k_for(c) * 100 <= 85 * sl) return true;
+                    for (const int64_t c : {8192, 6144, 4096, 3072, 2048, 1536, 1024, 768, 512, 256})
+                        if (k_for(c) + keep <= sl && k_for(c) * 100 <= 85 * sl) return true;
                     return false;
                 }
                 for (int64_t c = o.prefill_chunk; c >= 256; c /= 2)
-                    if (k_for(c) + 128 <= sl) return true;
+                    if (k_for(c) + keep <= sl) return true;
                 return false;
             };
             if (!can_lend(slots)) {
@@ -3463,8 +3486,13 @@ int main(int argc, char** argv) {
     // lent slot's expert is streamed during the prompt and refilled after it; measured on a 12 GB card, 32K Q2_0
     // prompt: 4096 791 tok/s, 6144 878, 8192 973 with 69% of the slots lent).  A request lends only what its own
     // prompt needs (Prefill::relayout), so a big chunk costs short prompts nothing.  0 = none fits.
+    // The slots a lending prompt path leaves the cache (the experts it reads there without streaming them): 128, or an
+    // eighth of a small cache - on a 6 GB card (318 slots, 3% of the experts) keeping 128 held the chunk at 512 and the
+    // prompt at ~500 tok/s against ~1,150 on 8 GB, though those few experts save little: at 512 every other expert
+    // streams in four times as often as at 2048.  Keeping 39, it lends 257 for chunks of 1024: 784-817 tok/s.
+    const auto lend_keep = [&]() -> int64_t { return std::min<int64_t>(128, std::max<int64_t>(16, xcache.slots() / 8)); };
     auto plan_lend = [&](int64_t& chunk) -> int64_t {
-        static constexpr int64_t kAutoChunks[] = {8192, 6144, 4096, 3072, 2048, 1024, 512, 256};
+        static constexpr int64_t kAutoChunks[] = {8192, 6144, 4096, 3072, 2048, 1536, 1024, 768, 512, 256};
         // at 8192-token chunks nearly every expert streams anyway, so a lent slot costs little: 90% when the
         // copies are DMA from pinned RAM (Q2_0 8192 + a 384-slot ring: 1283 tok/s), 85% when host copies are the
         // limit (lending more only streams more through them).  MANTISSA_PREFILL_LEND_PCT overrides (tuning).
@@ -3477,13 +3505,13 @@ int main(int argc, char** argv) {
         if (o.prefill_auto) {
             for (const int64_t c : kAutoChunks) {
                 const int64_t k = slots_for(c);
-                if (k + 128 <= xcache.slots() && k * 100 <= kAutoLendPct * xcache.slots()) { chunk = c; return k; }
+                if (k + lend_keep() <= xcache.slots() && k * 100 <= kAutoLendPct * xcache.slots()) { chunk = c; return k; }
             }
             return 0;
         }
         for (int64_t c = chunk; c >= 256; c /= 2) {
             const int64_t k = slots_for(c);
-            if (k + 128 <= xcache.slots()) { chunk = c; return k; }
+            if (k + lend_keep() <= xcache.slots()) { chunk = c; return k; }
         }
         return 0;
     };
@@ -3528,6 +3556,26 @@ int main(int argc, char** argv) {
                          (long long) (xcache.slots() - lend_first), (double) borrow_bytes / 1073741824.0);
         else
             std::fprintf(stderr, "mantissa serve: the prompt path allocates its own buffers (too few cache slots to borrow)\n");
+        // Buffers of its own on a card the cache already filled to its reserve (a small card: few slots or none - a
+        // 4 GB one with Qwen4 has ~0.5 GiB free here): a 2048-token chunk wants ~1.5 GiB, and the first request then
+        // failed out of memory and only the next one ran with half the chunk (chunk_cap).  So the chunk is halved
+        // here, before init, until its buffers leave kOwnFloor of VRAM free (cuBLAS's state and the first windows'
+        // buffers still come after them).  A card with the room keeps its chunk.
+        if (borrow == nullptr && !multi_gpu && o.prefill_chunk > 256) {
+            constexpr int64_t kOwnFloor = 448ll << 20;   // (~192 MiB of cuBLAS and staging state + the 256 MiB floor)
+            size_t free_b = 0, total_b = 0;
+            if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+                const int64_t was = o.prefill_chunk;
+                while (o.prefill_chunk > 256 &&
+                       (int64_t) strata::prefill::Prefill::bytes_needed(g, ss, o.prefill_chunk) + kOwnFloor > (int64_t) free_b)
+                    o.prefill_chunk /= 2;
+                if (o.prefill_chunk < 256) o.prefill_chunk = 256;
+                if (o.prefill_chunk != was)
+                    std::fprintf(stderr, "mantissa serve: prompt chunk %lld -> %lld tokens: %lld MiB of VRAM free for the "
+                                         "prompt path's own buffers\n", (long long) was, (long long) o.prefill_chunk,
+                                 (long long) (free_b >> 20));
+            }
+        }
         // layer split across GPUs: a prompt path per stage, each handing its chunk's rows to the next
         for (size_t i = 0; i < stages.size(); ++i) {
             GpuStage& st = *stages[i];
@@ -3539,7 +3587,9 @@ int main(int argc, char** argv) {
             }
         }
         if (multi_gpu) sp.set_stage(0, split_at[0], &stages[0]->sp);
-        if (!sp.init(wt, g, ss, srcp, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes)) {
+        // (no expert cache - a card that holds only the fixed weights: none handed over, as the generate path does)
+        if (!sp.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr, host_res.empty() ? nullptr : host_res.data(),
+                     o.prefill_chunk, main_cs, err, borrow, borrow_bytes)) {
             std::fprintf(stderr, "mantissa serve: %s\n", err.c_str());
             if (err.find("fit") != std::string::npos)   // #85: say what frees VRAM
                 std::fprintf(stderr, "mantissa serve: the GPU has too little free VRAM for the prompt path: turn images "
@@ -3780,7 +3830,10 @@ int main(int argc, char** argv) {
         }
         drive.d.plan = ver.plan_sink();
         drive.d.pcie_num = std::max(0, std::min(256, (int) (o.pcie_frac * 256.0 + 0.5)));
-        if (o.adapt_every > 0 && o.adapt_swaps > 0) drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
+        // (no residency table - no expert cache, a card that holds only the fixed weights: nothing to adapt, and
+        //  adapt() would read host_res, which is empty)
+        if (o.adapt_every > 0 && o.adapt_swaps > 0 && !host_res.empty())
+            drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
         cudaStream_t adapt_stream = nullptr;
         if (cudaStreamCreateWithFlags(&adapt_stream, cudaStreamNonBlocking) != cudaSuccess) {
             std::fprintf(stderr, "mantissa serve: cannot create the refill stream\n");
@@ -4601,6 +4654,7 @@ int main(int argc, char** argv) {
                         e = rerr;
                         return false;
                     }
+                    cudaGetLastError();   // (the failed cudaMalloc's error, else the next launch's check reads it)
                     want = std::max<int64_t>(kMinPromptChunk, want / 2);
                     chunk_cap = std::min(chunk_cap, want);
                     slots = lend_slots(want);
@@ -4725,7 +4779,11 @@ int main(int argc, char** argv) {
             }
             if (read_failed) {
                 // The expert cache is whole again (the lent slots hold their experts), and the next request reads
-                // its prompt with a smaller chunk: the memory this request wanted is not there.
+                // its prompt with a smaller chunk: the memory this request wanted is not there.  A failed cudaMalloc
+                // leaves its error as CUDA's last one (not sticky: the context is fine); cleared here, or the next
+                // launch's own check (cudaGetLastError) read it and stopped the engine - kv_stream's reset at the
+                // next conversation did, and the exit hung with the CPU pool's threads still running.
+                if (strata::prefill::is_allocation_failure(err)) cudaGetLastError();
                 std::string rerr;
                 if (!refill(rerr)) std::fprintf(stderr, "mantissa serve: the lent slots could not be refilled: %s\n", rerr.c_str());
                 if (strata::prefill::is_allocation_failure(err)) {
@@ -5228,7 +5286,7 @@ int main(int argc, char** argv) {
             if (k > 0 && request_sized < chunk) {                     // no bigger than this prompt segment needs
                 chunk = request_sized;
                 k = lend_slots(chunk);
-                if (k + 128 > xcache.slots()) k = 0;
+                if (k + lend_keep() > xcache.slots()) k = 0;
                 if (!o.prefill_auto) o.prefill_chunk = chunk;
             }
             if (o.prefill_auto) {
@@ -5255,6 +5313,24 @@ int main(int argc, char** argv) {
         }
         if (borrow == nullptr)
             std::fprintf(stderr, "mantissa generate: prompt path allocates its own buffers (no cache slots to borrow)\n");
+        // Buffers of its own (a cache too small to lend, as on a 6 GB card or one held by a ballast): no bigger than
+        // this prompt needs, then halved until they leave kOwnFloor of VRAM free - as serve does.  Before, a 300-token
+        // prompt allocated a 2048-token chunk's buffers and the run stopped ("device buffers ... do not fit").
+        if (borrow == nullptr && !multi_gpu && o.prefill_chunk > 256) {
+            constexpr int64_t kOwnFloor = 448ll << 20;
+            const int64_t was = o.prefill_chunk;
+            o.prefill_chunk = std::max<int64_t>(256, request_chunk(n_batched, o.prefill_chunk));
+            size_t free_b = 0, total_b = 0;
+            if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
+                while (o.prefill_chunk > 256 &&
+                       (int64_t) strata::prefill::Prefill::bytes_needed(g, ss, o.prefill_chunk) + kOwnFloor > (int64_t) free_b)
+                    o.prefill_chunk = std::max<int64_t>(256, o.prefill_chunk / 2);
+            else
+                cudaGetLastError();
+            if (o.prefill_chunk != was)
+                std::fprintf(stderr, "mantissa generate: prompt chunk %lld -> %lld tokens: its own buffers, %lld MiB of "
+                                     "VRAM free\n", (long long) was, (long long) o.prefill_chunk, (long long) (free_b >> 20));
+        }
         if (!prefill.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr,
                           host_res.empty() ? nullptr : host_res.data(), o.prefill_chunk, main_cs, err, borrow,
                           borrow_bytes)) {
@@ -5615,7 +5691,10 @@ int main(int argc, char** argv) {
         if (drive.d.pcie_num < 0) drive.d.pcie_num = 0;
         if (drive.d.pcie_num > 256) drive.d.pcie_num = 256;
         const int64_t pcie0 = drive.d.pcie_experts;
-        if (o.adapt_every > 0 && o.adapt_swaps > 0) drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
+        // (no residency table - no expert cache, a card that holds only the fixed weights: nothing to adapt, and
+        //  adapt() would read host_res, which is empty)
+        if (o.adapt_every > 0 && o.adapt_swaps > 0 && !host_res.empty())
+            drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
         int64_t swaps_total = 0;
         double ms_adapt = 0;
         cudaStream_t adapt_stream = nullptr;

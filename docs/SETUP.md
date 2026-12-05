@@ -10,7 +10,7 @@ fails. Back to the [README](../README.md).
 takes 20-40 minutes plus the download:
 
 1. checks the PC (GPUs, driver, CUDA toolkit, compiler, RAM, CPU);
-2. asks which GPUs to use (all of them by default, up to 16) and how much context (64K by default; 16K to 256K), and
+2. asks which GPUs to use (all of them by default, up to 16) and how much context (by the VRAM: 32K up to 6 GB, 64K for 8-12 GB, 128K from 16 GB; 16K to 256K), and
    says where the KV cache will sit;
 3. installs its Python packages into `.venv` and gets llama.cpp's source at a pinned commit (it lists both and asks);
 4. compiles the engine for your GPU(s) (10-30 minutes, once);
@@ -106,9 +106,9 @@ WantedBy=multi-user.target
 | `--model-dir DIR` | use the model's files you already have: their folder (it must be writable: the pack is written there) |
 | `--import-model FOLDER` | use files downloaded some other way: found by size and sha256 (`--copy` copies them instead of moving or linking) |
 | `--models-dir DIR` | where downloaded models go, each in a folder named after it |
-| `--context N` | context length in tokens (default 65536) |
+| `--context N` | context length in tokens (default by the VRAM: 32768 up to 6 GB, 65536 for 8-12 GB, 131072 from 16 GB) |
 | `--gpu N` / `--gpus 0,1` | run on this one GPU, or split the layers across these GPUs (up to 16) |
-| `--vram-reserve-mib N` | the VRAM left free beside the expert cache (default 1200) |
+| `--vram-reserve-mib N` | the VRAM left free beside the expert cache (default 900 up to 6 GB, else 1200) |
 | `--env KEY=VALUE` | an engine setting kept in the config ([SETTINGS.md](SETTINGS.md)) |
 | `--no-vision` | text only: no image encoder |
 | `--calibrate` | measure whether the MTP drafter decodes faster on this PC and keep the faster (`--drafting on\|off` chooses without measuring) |
