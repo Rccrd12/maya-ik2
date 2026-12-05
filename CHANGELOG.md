@@ -9,6 +9,19 @@ repository's git history and on Project Maya's releases page.
 
 ## Unreleased
 
+**The setup finds a model you already have.** Before it downloads Qwen4-35B-A3B (any of its quants), it looks for its files on the PC as
+Lumo looks for Inkling's: Hugging Face's cache (Unsloth Studio's too), LM Studio's models folders, then every drive -
+Downloads, Desktop or any other folder - by the file's name or its exact size, leaving out Windows' and programs'
+folders (a few minutes at most; `--no-search` skips it). What it finds is checked against the published sha256 and used
+where it is: hard-linked into the model folder (one copy on the disk), linked to from another drive, or copied after a
+yes. A file of the same name that is another upload of it is named, and the published one is downloaded.
+
+- **`--import-model`** takes files as well as folders, several at once (Lumo passes the files it found), recognises
+  Inkling 2 Mini (by its name and GGUF header: no revision of it is pinned) and Qwen's vision tower, and links the
+  files instead of moving them: the app or folder they came from keeps them.
+- **The Windows release of Inkling 2 Mini** (`START-MANTISSA-IK2.bat`) looks for the model in the same places before
+  it downloads it, also where Lumo found it, and uses it where it is.
+
 **Qwen4-35B-A3B in any of unsloth's Q3 and Q4 GGUFs.** Besides UD-Q4_K_S, the setup now offers UD-IQ3_XXS, UD-IQ3_S,
 UD-Q3_K_XL, UD-IQ4_XS, UD-IQ4_NL, UD-Q4_K_M and UD-Q4_K_XL: 28.7 to 36.2 GB, with 13.2 to 19.9 GiB of experts in RAM
 ([docs/MODELS.md](docs/MODELS.md#qwen4-35b-a3b)).

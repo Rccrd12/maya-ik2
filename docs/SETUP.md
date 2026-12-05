@@ -14,10 +14,16 @@ takes 20-40 minutes plus the download:
    says where the KV cache will sit;
 3. installs its Python packages into `.venv` and gets llama.cpp's source at a pinned commit (it lists both and asks);
 4. compiles the engine for your GPU(s) (10-30 minutes, once);
-5. **the model**: it shows the source, the size (34.2 GB in two files) and the exact `curl` commands, and downloads
-   only when you answer `y` (or with `--download-model`); every file is checked against its published sha256. You can
-   run the commands yourself instead, or use files you already have: `--model-dir DIR`, or `--import-model FOLDER`
-   for files downloaded some other way (found by size and sha256, whatever their names);
+5. **the model**: first it looks for the files on this PC, the way Lumo does - Hugging Face's cache (also Unsloth
+   Studio's), LM Studio's models folders, then every drive (Downloads, Desktop, any folder) by the file's name or its
+   exact size, leaving out Windows' and programs' folders, for at most 5 minutes (`--no-search` skips it). A file it
+   finds is checked against its published sha256 and used where it is: hard-linked into the model folder (the same
+   drive: one copy on the disk), linked to (another drive), or copied after a yes when Windows allows no link (that
+   needs Developer Mode). A file of the same name that is another version (unsloth uploaded it again) is named and not
+   used. What it does not find, it shows - the source, the size (28.7 to 36.2 GB in two files, by quant) and the exact `curl` commands -
+   and downloads only when you answer `y` (or with `--download-model`); every file is checked against its published
+   sha256. You can run the commands yourself instead, or use files you already have: `--model-dir DIR`, or
+   `--import-model PATH` for files downloaded some other way (found by size and sha256, whatever their names);
 6. builds the *pack* - the engine's index of the model files and the MTP drafter, about 1.5 GB, written into the
    model folder (a few minutes). The pack records the files, and a start refuses it if they change afterwards
    (`--repack` builds it again);
@@ -105,7 +111,8 @@ WantedBy=multi-user.target
 | `--no-start` | set up, but do not start the dashboard |
 | `--qwen-quant KEY` | which of unsloth's Q3 / Q4 GGUFs of Qwen4-35B-A3B, without asking: `qwen4-35b-iq3_xxs` (the least RAM) to `qwen4-35b-q4_k_xl`, `qwen4-35b` = UD-Q4_K_S ([MODELS.md](MODELS.md#qwen4-35b-a3b)) |
 | `--model-dir DIR` | use the model's files you already have: their folder (it must be writable: the pack is written there) |
-| `--import-model FOLDER` | use files downloaded some other way: found by size and sha256 (`--copy` copies them instead of moving or linking) |
+| `--import-model PATH ...` | use files downloaded some other way, in these folders or these files: found by size and sha256 (Inkling 2 Mini by its name and header) and linked into the models folder, nothing moved (`--copy` copies the ones no link can be made to) |
+| `--no-search` | do not look for the model's files on this PC before downloading them |
 | `--models-dir DIR` | where downloaded models go, each in a folder named after it |
 | `--context N` | context length in tokens (default 65536) |
 | `--gpu N` / `--gpus 0,1` | run on this one GPU, or split the layers across these GPUs (up to 16) |

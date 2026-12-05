@@ -297,7 +297,7 @@ class Qwen4Quants(unittest.TestCase):
 
     def test_ngram_shard_linked(self):
         """A second quant's set-up links the n-gram shard from the first one's folder (same size and sha256, another
-        name) and downloads only its own first shard."""
+        name) and downloads only its own first shard.  (The search of the PC is off: this one is about the setups here.)"""
         import hashlib
         body = b"ngram" * 1000
         sha = hashlib.sha256(body).hexdigest()
@@ -315,7 +315,7 @@ class Qwen4Quants(unittest.TestCase):
             return False
         with patch.object(mantissa, "qwen_entry", lambda k: entry), patch.object(mantissa, "qwen_same_file", same), \
                 patch.object(mantissa, "configs", lambda: []), patch.object(mantissa, "offer_download", offer):
-            self.assertIsNone(mantissa.qwen_model_step(type("A", (), {})(), iq3, "qwen4-35b-iq3_xxs", self.d))
+            self.assertIsNone(mantissa.qwen_model_step(type("A", (), {"no_search": True})(), iq3, "qwen4-35b-iq3_xxs", self.d))
         self.assertTrue(os.path.samefile(q4 / Q4_SHARDS[1], iq3 / s2))
         self.assertEqual(asked, [[s1]])
 

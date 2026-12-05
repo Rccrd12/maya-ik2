@@ -5,7 +5,9 @@ the NVIDIA driver.  This script checks the PC (GPU, driver, RAM, disk), download
 asking), writes the tokenizer next to it, and starts the OpenAI- and Anthropic-compatible server on
 http://127.0.0.1:18000/v1 (model "inkling-2-mini").
 
-    START-MANTISSA-IK2.bat                          first start: asks, downloads 17.6 GB into models\\, then serves
+    START-MANTISSA-IK2.bat                          first start: finds the model if this PC has it (Hugging Face's or
+                                                 LM Studio's folders, Downloads, any drive) and uses it where it is;
+                                                 else asks, downloads 17.6 GB into models\\, then serves
     START-MANTISSA-IK2.bat --model D:\\x.gguf        a Inkling-2-Mini-UD-Q4_K_XL.gguf you already have
     START-MANTISSA-IK2.bat --context 131072          the longest context (default 65536)
     START-MANTISSA-IK2.bat --check                   only check the PC
@@ -135,6 +137,69 @@ def download(model_dir: Path, yes: bool) -> Path | None:
     return Path(hf_hub_download(REPO, FILE, local_dir=str(model_dir)))
 
 
+# Where the model may already be, in Lumo's order (Lumo's windows/src-tauri/src/mantissa.rs, find_model_file):
+# Mantissa's models folders, then where other apps keep it, then what a search of the PC found before (here's or
+# Lumo's), then - only when asked for here - every drive by its name.  Found, it is used where it is.
+FOUND = ROOT / "model-files.json"                        # {file name: where it was found} - as Lumo keeps it
+LUMO_FOUND = Path(os.environ.get("LOCALAPPDATA") or ".") / "com.rccrd12.lumo" / "mantissa" / "model-files.json"
+
+
+def importer():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import mantissa_import
+    return mantissa_import
+
+
+def whole(p: Path) -> bool:
+    """The model there, whole: an Inkling 2 GGUF its own header says is complete."""
+    return p.is_file() and importer().whole_gguf(p, "inkling2", 10 * 10**9) is None
+
+
+def models_dirs() -> list[Path]:
+    data = ROOT.parent / "Mantissa-data" / "models"
+    return [ROOT / "models", data / "Inkling-2-Mini", data]
+
+
+def remembered() -> Path | None:
+    for book in (FOUND, LUMO_FOUND):
+        try:
+            p = Path(json.loads(book.read_text(encoding="utf-8")).get(FILE) or "")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if str(p) not in ("", ".") and whole(p):
+            return p
+    return None
+
+
+def find_model(search_drives: bool) -> Path | None:
+    """The model already on this PC, or None.  search_drives: also every drive by its name (a few minutes at most);
+    what is found is remembered in model-files.json, so the next start does not look again."""
+    MI = importer()
+    for p in [d / FILE for d in models_dirs()] + MI.elsewhere(FILE, REPO):
+        if whole(p):
+            return p
+    p = remembered()
+    if p or not search_drives:
+        return p
+    say(f"  Looking for {FILE} on this PC first (every drive, by its name; a few minutes at most) ...")
+
+    def looking(folders: int, where: Path) -> None:
+        print(f"\r  {folders:,} folders ({str(where)[:60]})   ", end="", flush=True)
+    found, other = MI.search([{"key": FILE, "names": [FILE], "size": None}],
+                             lambda _, path: None if whole(path) else "not whole, or not Inkling 2 Mini",
+                             progress=looking)
+    print("\r" + " " * 90 + "\r", end="", flush=True)
+    for path, _, why in other:
+        say(f"  {path}: not used ({why})")
+    p = found.get(FILE)
+    if p:
+        try:
+            FOUND.write_text(json.dumps({FILE: os.path.abspath(p)}, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+    return p
+
+
 def tokenizer(model: Path) -> Path:
     tok = ROOT / "ik2"
     if not (tok / "tokenizer" / "vocab.json").exists():
@@ -217,6 +282,8 @@ def main() -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=18000)
     ap.add_argument("--yes", action="store_true", help="download the model without asking")
+    ap.add_argument("--no-search", action="store_true", help="do not look for the model on this PC's drives before "
+                                                             "downloading it")
     ap.add_argument("--check", action="store_true", help="only check the PC")
     ap.add_argument("--bench", action="store_true", help="the speed test (5,500-token prompt, 131K context, 512 "
                                                          "tokens) and a summary to paste into an issue")
@@ -228,6 +295,10 @@ def main() -> int:
     model = Path(a.model or os.environ.get("MANTISSA_MODEL") or model_dir / FILE)
     if a.model and not model.exists():
         return fail(f"{model} does not exist: check the path.")
+    if not (a.model or os.environ.get("MANTISSA_MODEL")) and not model.exists():
+        model = find_model(not (a.check or a.no_search)) or model   # (--check: the usual places only)
+        if model.exists():
+            say(f"  Model:  {model} - found on this PC, used where it is")
     ok, _ = check_pc(model_dir, not model.exists())
     if not ok:
         return 1

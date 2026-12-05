@@ -121,6 +121,8 @@ QWEN_UNSLOTH = {key: (f"Qwen4-35B-A3B-{quant}",
                       ROOT / "tools" / "qwen" / f"download_qwen4_35b_{quant[3:].lower()}.json", QWEN4_MODEL_NAME)
                 for key, quant in Q.QWEN4_QUANTS.items()}
 QWEN_QUANTS = tuple(QWEN_UNSLOTH)
+# Inkling 2 Mini as unsloth publishes it (the Windows release downloads it; Lumo starts it): where --import-model puts it
+INKLING_DIR, INKLING_FILE, INKLING_MMPROJ = "Inkling-2-Mini", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "mmproj-BF16.gguf"
 # the RAM the PC keeps besides the experts (the system, the engine's dense weights and buffers, the KV cache it streams,
 # the programs open): the setup recommends the largest quant whose experts fit the RAM less this - on 32 GB (31.6 GiB)
 # UD-Q4_K_S, the one measured there (18 GiB of experts; the RAM left at 120K of context was ~0.1 GB)
@@ -922,28 +924,46 @@ def import_catalog(models: Path) -> list:
         q = tolerant(qwen_entry, quant)
         if q:
             entry(qdir, qdir, q)
+            v = tolerant(qwen_vision_model, quant)
+            if v:
+                entry(qdir, f"{qdir}/vision", v)
+    # Inkling 2 Mini (the Windows release's and Lumo's): no revision pinned, so by its name and its GGUF header, in
+    # <models>/Inkling-2-Mini where Lumo and the release look; its vision tower only beside it
+    cat.append({"label": INKLING_DIR, "rel": f"{INKLING_DIR}/{INKLING_FILE}", "size": None, "sha": [],
+                "names": [INKLING_FILE], "check": "inkling2", "least": 10 * 10**9})
+    cat.append({"label": INKLING_DIR, "rel": f"{INKLING_DIR}/{INKLING_MMPROJ}", "size": None, "sha": [],
+                "names": [INKLING_MMPROJ], "check": "", "least": 10**8, "beside": f"{INKLING_DIR}/{INKLING_FILE}"})
     return cat
 
 
-def import_model(a, folder: str) -> int:
-    """--import-model <folder>: find the published model files in a folder by their size and sha256 (whatever the
-    downloader named them, in whatever subfolders, also a Hugging Face cache's blobs/snapshots), and move them (same
-    drive) or copy them (another drive: --copy) into the models folder's layout; then print what was found, what
-    is missing and what did not match.  Nothing that did not match is touched; nothing is deleted."""
-    src = Path(folder).expanduser().resolve()
-    if not src.is_dir():
-        fail(f"{folder} is not a folder", f"{ME} --import-model <the folder with the downloaded files>")
+def import_model(a, folders) -> int:
+    """--import-model <folder or file> ...: find the published model files there by their size and sha256 (whatever
+    the downloader named them, in whatever subfolders, also a Hugging Face cache's blobs/snapshots; Inkling's by name
+    and header), and use them where they are: hard-linked into the models folder's layout (the same drive), linked
+    to (another drive), or copied (--copy, or a yes) when no link can be made; then print what was found, what is
+    missing and what did not match.  Nothing is moved or deleted.  Lumo passes the files it found this way."""
+    srcs = [Path(os.path.abspath(Path(f).expanduser())) for f in ([folders] if isinstance(folders, str) else folders)]
+    for f, src in zip([folders] if isinstance(folders, str) else folders, srcs):
+        if not src.exists():
+            fail(f"{f} is not there", f"{ME} --import-model <the folder with the downloaded files, or the files>")
     have = configs()
     inst = (read_json(have[0]).get("installer") or {}) if have else {}
     models = (Path(a.models_dir).expanduser().resolve() if a.models_dir else
               Path(inst["models_dir"]) if inst.get("models_dir") else
               Path(inst["data_dir"]) / "models" if inst.get("data_dir") else N.own_models_dirs(ROOT)[0])
     cat = import_catalog(models)
-    say(f"  Looking in {src} for Mantissa's model files (by size and sha256, not by name); they go to {models}")
-    got = MI.find(src, cat, progress=say)
+    say(f"  Looking in {', '.join(map(str, srcs))} for Mantissa's model files (by size and sha256, not by name); "
+        f"they are used from {models}")
+    files = []
+    for src in srcs:
+        if src.is_dir():
+            files += MI.files_under(src)
+        else:
+            files.append((src, src.resolve(), src.stat().st_size))   # (a cache's link: found by its name)
+    got = MI.find(srcs[0], cat, progress=say, files=files)
     placed, shared = MI.choose(got["found"])
     if not placed and not shared:
-        warn("none of the files there is one of Mantissa's published model files")
+        warn("none of the files there is one of Mantissa's model files")
     for path, _, size, hits in placed:
         say(f"  found  {path.name}  ({size / 1e9:.2f} GB)  ->  {hits[0]['rel']}" +
             (f" (+{len(hits) - 1} more places)" if len(hits) > 1 else ""))
@@ -965,28 +985,31 @@ def import_model(a, folder: str) -> int:
             say(f"      {p}  ({s / 1e9:.2f} GB)" if s >= 1e8 else f"      {p}  ({s / 1e6:.1f} MB)")
     if not placed:
         return 1
-    anchor = next(p for p in [models, *models.parents] if p.exists())
-    apart = [p for p, r, _, _ in placed if not MI.same_drive(r, anchor) or os.path.abspath(p) != str(r)]
-    copy = bool(a.copy)
-    if apart and not copy:
-        say()
-        say(f"  {len(apart)} file(s) are on another drive than {models} (or are links into a cache): they can only be "
-            "copied - the original stays where it is, so the space is used twice.")
-        copy = ask("  Copy them? (y/n)", ["y", "n"], "n", a.yes) == "y"
-    elif not (a.yes or a.copy):
-        say()
-        if ask(f"  Move {len(placed)} file(s) into {models}? (y/n)", ["y", "n"], "y", False) != "y":
-            say("  Nothing was moved.")
-            return 0
-    moved = copied = 0
-    skipped_now = []
+    linked = copied = 0
+    skipped_now, unlinked = [], []
     for path, real, size, hits in placed:
-        r = MI.place(path, real, size, hits, models, copy, say)
-        moved, copied = moved + r["moved"], copied + r["copied"]
+        r = MI.place(path, real, size, hits, models, bool(a.copy), say)
+        linked, copied = linked + r["linked"], copied + r["copied"]
         skipped_now += r["skipped"]
+        if r["unlinked"]:
+            unlinked.append((path, real, size, r["unlinked"]))
+    if unlinked and not a.copy:
+        say()
+        say(f"  {len(unlinked)} file(s) are on another drive than {models} and no link to them can be made there" +
+            (" (Windows: that needs Developer Mode)" if WIN else "") + ": they can only be copied - the original "
+            "stays, so the space is used twice.")
+        if ask("  Copy them? (y/n)", ["y", "n"], "n", a.yes) == "y":
+            for path, real, size, entries in unlinked:
+                r = MI.place(path, real, size, entries, models, True, say)
+                copied += r["copied"]
+                skipped_now += r["skipped"] + [f"{path.name}: not copied to {models}" for _ in r["unlinked"]]
+        else:
+            skipped_now += [f"{p} is on another drive: pass --copy to copy it into {models} (the original stays)"
+                            for p, _, _, _ in unlinked]
     for line in skipped_now:
         warn(line)
-    ok(f"{moved} file(s) moved, {copied} copied into {models}; they are recorded as verified (no second check)")
+    ok(f"{linked} file(s) used where they are (linked), {copied} copied into {models}; they are recorded as verified "
+       "(no second check)")
     say(f"  Now run {ME} --setup and pick the model (or {ME} --setup --model <name>): the files are used where they are.")
     return 0
 
@@ -1975,6 +1998,75 @@ def qwen_places(models: Path, rel: str) -> list:
     return [x / rel for x in dirs]
 
 
+def find_on_pc(a, wanted: list) -> None:
+    """The model's files not in place yet that this PC already has - another app's download (Hugging Face's cache,
+    LM Studio, Unsloth Studio), a copy in Downloads or any other folder: looked for as Lumo looks for them
+    (mantissa_import.search: those apps' folders, then every drive by the file's name or its exact size, Windows' and
+    programs' folders left out, at most 5 minutes), checked (the published size, then the sha256) and used where they
+    are - hard-linked into place (the same drive: one copy on the disk), else linked to, else copied after a yes.
+    wanted: [(the file's place, its download's form m)].  A file of the same name that is another version is said, and
+    not used (the download fetches the published one).  --no-search: none of it."""
+    need = [(f, m) for f, m in wanted if file_incomplete(m, f)]
+    if getattr(a, "no_search", False) or not need:
+        return
+    forms = {}
+    for f, m in need:
+        hub = hf_name(m, f)
+        repo, _ = (m.get("sources") or {}).get(hub) or (m.get("repo"), m.get("revision"))
+        folder = ((m.get("source_folders") or {}).get(hub, m.get("folder", "")) if hub in (m.get("sources") or {})
+                  else m.get("folder", ""))
+        names = [f.name, hub] + (qwen_same_file(m["sha256"][f.name], f.name) if m.get("format") == "qwen-gguf" else [])
+        forms[str(f)] = {"key": str(f), "names": list(dict.fromkeys(names)), "size": m["files"][hub],
+                         "repo": repo, "folder": folder, "sha": m["sha256"][f.name], "dest": f,
+                         "loud": QWEN_SHOWN.lower() in f.name.lower()}
+
+    def verify(key: str, path: Path) -> str | None:
+        w = forms[key]
+        try:
+            size = path.stat().st_size
+        except OSError as e:
+            return str(e)
+        if size != w["size"]:
+            return f"{size:,} bytes, the published file has {w['size']:,}"
+        shown = f"checking {path.name} in {path.parent} ({size / 1e9:.1f} GB)"
+        read = [0]
+
+        def tick(n):
+            read[0] += n
+            S.progress(f"{shown}: {100 * read[0] // size}%", read[0] / size)
+        digest = MI.sha256_of(path, tick)
+        S.progress(None)
+        want = w["sha"]
+        return None if digest in [x.lower() for x in ([want] if isinstance(want, str) else want)] else \
+            "another version of it (its sha256 is not the published one)"
+
+    def looking(folders: int, where: Path):
+        S.progress(f"looking on the drives: {folders:,} folders ({str(where)[:60]})")
+    say(f"  Looking for {'it' if len(need) == 1 else 'them'} on this PC first (Hugging Face's and LM Studio's folders, "
+        f"then every drive; a few minutes at most - {ME} --no-search skips it) ...")
+    found, other = MI.search(list(forms.values()), verify, progress=looking, exclude=[f for f, _ in need])
+    S.progress(None)
+    for path, key, why in other:
+        if forms[key]["loud"]:
+            warn(f"{path}: not used - {why}; the published one is downloaded")
+    for key, src in found.items():
+        w = forms[key]
+        done = MI.link_or_copy(src, w["dest"], w["size"], False)
+        if done is None:
+            say(f"  {src.name} is in {src.parent}, on another drive, and no link to it can be made there" +
+                (" (Windows: that needs Developer Mode)" if WIN else "") + ".")
+            if ask(f"  Copy it ({w['size'] / 1e9:.1f} GB, faster than the download; the original stays)? (y/n)",
+                   ["y", "n"], "y", a.yes) == "y":
+                done = MI.link_or_copy(src, w["dest"], w["size"], True)
+        if done is None:
+            continue
+        MI.record(w["dest"])
+        ok(f"{w['dest'].name}: found in {src.parent} - {done}" + (" it" if done == "linked to" else "") +
+           ", not downloaded" + (" (one copy on the disk)" if done == "linked" else ""))
+    if not found:
+        say("  Not found on this PC.")
+
+
 def qwen_same_file(sha: str, name: str) -> list:
     """The names a published file has in any of the Qwen downloads (the same sha256): `name` first.  The n-gram shard
     is one file under eight names (Qwen4-35B-A3B-UD-<quant>-00002-of-00002.gguf)."""
@@ -1999,6 +2091,8 @@ def qwen_model_step(a, d: Path, quant: str = QWEN4, models: Path | None = None) 
         if file_incomplete(m, f) and models is not None:
             link_published(f, m["files"][f.name], m["sha256"][f.name],
                            [p for n in qwen_same_file(m["sha256"][f.name], f.name) for p in qwen_places(models, n)])
+    v = None if getattr(a, "no_vision", False) else qwen_vision_model(quant)   # (its vision tower too: one search)
+    find_on_pc(a, [(f, m) for f in files] + ([(d / "vision" / n, v) for n in v["files"]] if v else []))
     missing = [f for f in files if file_incomplete(m, f)]
     if missing and not offer_download(a, Q.shown("qwen", quant, m["download_gb"]), d, files, m):
         return None
@@ -2413,13 +2507,17 @@ def main() -> int:
                     help="take the recommended answers (the model download still needs --download-model)")
     ap.add_argument("--plain", action="store_true",
                     help="the setup in plain text, the answers typed (not on the setup's own screen)")
-    ap.add_argument("--import-model", metavar="FOLDER",
+    ap.add_argument("--import-model", metavar="PATH", nargs="+",
                     help="use model files downloaded some other way (a download manager, a copy from another PC, a "
-                         "Hugging Face cache): finds the published files in FOLDER by size and sha256 (any names, "
-                         "any subfolders) and moves them into the models folder, or copies them with --copy when "
-                         "they are on another drive")
+                         "Hugging Face cache, Lumo's search): finds the published files in these folders or files by "
+                         "size and sha256 (any names, any subfolders; Inkling 2 Mini by name) and uses them where "
+                         "they are - linked into the models folder, nothing moved - or copies them with --copy when "
+                         "no link can be made (another drive)")
     ap.add_argument("--copy", action="store_true",
-                    help="with --import-model: copy files that cannot be moved (another drive); the originals stay")
+                    help="with --import-model: copy files that cannot be linked (another drive); the originals stay")
+    ap.add_argument("--no-search", action="store_true",
+                    help="the setup does not look on this PC for the model's files before downloading them (it looks "
+                         "where Lumo does: Hugging Face's and LM Studio's folders, then every drive, by name and size)")
     ap.add_argument("--download-model", action="store_true",
                     help="download the model without asking (the commands and the size are still printed)")
     ap.add_argument("--model", metavar="MODEL",
