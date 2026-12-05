@@ -1,10 +1,12 @@
 {
+ "id": "../",
  "name": "Mantissa",
  "short_name": "Mantissa",
  "description": "Large models on a small GPU, on your own machine",
  "start_url": "../",
  "scope": "../",
  "display": "standalone",
+ "orientation": "any",
  "background_color": "#17181b",
  "theme_color": "#17181b",
  "icons": [

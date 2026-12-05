@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17181b">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mantissa">
+<title>Sign in · Mantissa</title>
+<!-- served in place of index.html to another device that has not signed in (serve/access.py); only this page, its
+     script and styles and the icons are given to it before it signs in -->
+<link rel="manifest" href="web/manifest.webmanifest">
+<link rel="icon" href="web/icon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="web/icon-180.png">
+<link rel="stylesheet" href="web/tokens.css">
+<link rel="stylesheet" href="web/components.css">
+<link rel="stylesheet" href="web/mantissa.css">
+<link rel="stylesheet" href="web/login.css">
+<script>
+  try {
+    let t = localStorage.getItem("mantissa.theme") || "dark";
+    if (t === "system") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+</head>
+<body>
+<main class="signin">
+  <form class="signin__card" id="form" novalidate>
+    <div class="signin__brand">
+      <svg class="mantissa-mark" width="40" height="40" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="10" fill="var(--st-accent)"/>
+        <path d="M7 22v-6.5a3.25 3.25 0 0 1 6.5 0V22M13.5 15.5a3.25 3.25 0 0 1 6.5 0V22" fill="none" stroke="var(--st-accent-ink)"
+          stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="24.2" cy="21.4" r="1.8" fill="var(--st-accent-ink)"/></svg>
+      <h1>Mantissa</h1>
+    </div>
+    <p class="signin__lead" id="lead">Sign in to use Mantissa on this device.</p>
+    <input type="text" name="username" value="mantissa" autocomplete="username" hidden>
+    <label class="signin__label" for="secret" id="label">PIN</label>
+    <input class="input signin__input" id="secret" name="password" type="password" autocomplete="current-password"
+      autocapitalize="off" spellcheck="false" required>
+    <p class="signin__msg" id="msg" role="alert" aria-live="polite"></p>
+    <button class="btn btn--primary btn--lg signin__go" id="go" type="submit">Sign in</button>
+    <p class="signin__foot" id="foot">This device stays signed in until the owner changes the PIN or password.</p>
+  </form>
+</main>
+<script type="module" src="web/login.js"></script>
+</body>
+</html>

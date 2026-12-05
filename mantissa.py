@@ -1551,7 +1551,8 @@ def after_server(rc: int, a) -> int:
     say("  Updated from the dashboard: starting the new version ..." if rc != RESTART_EXIT else
         f"  Switching to {config.name} from the dashboard ..." if why == "switch" else
         f"  {config.name}'s engine settings changed from the dashboard: starting Mantissa again with them ..."
-        if why == "settings" else "  The port changed from the dashboard: starting Mantissa again on it ...")
+        if why == "settings" else "  Phone access changed from the dashboard: starting Mantissa again on the new address ..."
+        if why == "access" else "  The port changed from the dashboard: starting Mantissa again on it ...")
     sys.stdout.flush()
     if WIN:
         return subprocess.call(again)

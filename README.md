@@ -67,7 +67,7 @@ The first run checks the PC, builds the engine, asks before downloading the mode
 
 **Inkling 2 Mini** (NVIDIA RTX 30 or newer, 4 GB of VRAM or more, 24 GB of RAM): on Windows, the [latest release](https://github.com/Rccrd12/mantissa/releases/latest) has an installer and a zip, nothing to compile. On Linux, or to build it yourself: [the Inkling guide](docs/models/inkling-2-mini.md#build-from-source-linux-and-windows).
 
-Both answer as an OpenAI- and Anthropic-compatible server. Numbers from your own card are welcome as a [Speed report](https://github.com/Rccrd12/mantissa/issues/new?template=speed_report.yml). The rest of the docs: [models](docs/MODELS.md), [setup](docs/SETUP.md), [settings](docs/SETTINGS.md), [Windows](docs/WINDOWS.md).
+Both answer as an OpenAI- and Anthropic-compatible server. Numbers from your own card are welcome as a [Speed report](https://github.com/Rccrd12/mantissa/issues/new?template=speed_report.yml). The rest of the docs: [models](docs/MODELS.md), [setup](docs/SETUP.md), [settings](docs/SETTINGS.md), [Windows](docs/WINDOWS.md), [use it on your phone](docs/PHONE.md) (at home or over Tailscale, with a PIN or a password).
 
 ## Credits
 

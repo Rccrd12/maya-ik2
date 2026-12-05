@@ -1,7 +1,8 @@
 // serve/web/settings.js - the Settings dialog, its pages in five groups: General (Appearance; Chat defaults:
 // the running model - its context size, also on the Models page's Engine settings, and the port - sampling, thinking,
 // shared with other apps; Global instructions), Integrations (Connect your tools: the OpenAI and Anthropic base URLs, the
-// model's name, the API key and the examples on one page, as in v1.1.52; MCP tools), Usage (the API prices the sidebar's
+// model's name, the API key and the examples on one page, as in v1.1.52; Use on your phone: other devices, their sign-in
+// and a QR code per address; MCP tools), Usage (the API prices the sidebar's
 // Saved counts with), Privacy (Data) and About (updates).  A change applies at once; the two that restart the model (the
 // context size, the port) ask first.  The look ("Strumento"): two rounded panels on the ground - the list of pages, each
 // with its state on the right (the theme, Custom, the servers, the dollars saved, the version), and the open page, its
@@ -12,19 +13,22 @@ import {MOD, api, ctxfmt, fmt, gb, here, isPhone, modelName, store} from "./lib.
 import {DEFAULTS, LEVELS, P, PENALTIES, PRESETS, S, confirmDialog, copyText, emit, presetOf, resetPrefs, savePrefs, setTheme,
         themeChoice, thinkTitles, toast} from "./state.js";
 import {usd} from "./sidebar.js";
-import {confirmContext, confirmPort, ctxEstimate, ctxHint, ctxStops, fetchReport, loadCtxInfo, loadMcp, loadPortInfo, loadShared,
+import {confirmContext, confirmPort, ctxEstimate, ctxHint, ctxStops, fetchReport, loadAccess, loadCtxInfo, loadMcp, loadPortInfo, loadShared,
+        reloadWhenBack,
         budgetError, loadThinkBudget, saveThinkBudget, loadTime, loadUpdate, saveShared, startUpdate, syncShared} from "./server.js";
 import {chatInstructions, clearBrowser, estimateTokens, updateCtxMeter} from "./chats.js";
 import {codeBlock, onCodeClick} from "./md.js";
 import {openModelSheet} from "./models.js";
 import {TurboButton} from "./turbo.js";
-import {CtxSlider, Gauge, Icon, Kbd, ModelLogo, Switch, trapTab} from "./ui.js";
+import {CtxSlider, Gauge, Icon, Kbd, ModelLogo, Seg, Switch, trapTab} from "./ui.js";
+import {qrSvg} from "./qr.js";
 
 const GROUPS = [
   {label: "General", items: [{id: "general", label: "Appearance", icon: "settings"},
                              {id: "chat", label: "Chat defaults", icon: "gauge"},
                              {id: "instr", label: "Global instructions", icon: "edit"}]},
   {label: "Integrations", items: [{id: "connect", label: "Connect your tools", icon: "link"},
+                                  {id: "phone", label: "Use on your phone", icon: "phone"},
                                   {id: "tools", label: "MCP tools", icon: "tool"}]},
   {label: "Usage", items: [{id: "savings", label: "Usage and savings", icon: "dollar"}]},
   {label: "Privacy", items: [{id: "data", label: "Data and privacy", icon: "disk"}]},
@@ -41,6 +45,7 @@ const FIND = {
         "min-p max tokens seed penalties repetition frequency presence other apps shared api turbo budget",
   instr: "system prompt instructions new chats",
   connect: "api openai anthropic base url address key claude code curl sdk examples",
+  phone: "phone mobile iphone android tablet wifi network lan remote tailscale qr code pin password api key sign in home screen https serve",
   tools: "mcp servers tools",
   savings: "usage savings prices dollars cost api start over",
   data: "data privacy clear delete chats browser",
@@ -75,6 +80,7 @@ function navState(id) {
     const v = S.metrics && S.metrics.savings ? S.metrics.savings.usd : null;
     return v == null ? "" : v >= 10 ? `$${fmt(Math.round(v))}` : usd(v);
   }
+  if (id === "phone") return phoneState();
   if (id === "data") { const n = S.chats.length; return `${fmt(n)} chat${n === 1 ? "" : "s"}`; }
   if (id === "about") return S.health.version ? `v${S.health.version}` : "";
   return "";
@@ -86,6 +92,7 @@ const INTRO = {
   chat: () => `How ${modelName(S.health.model)} writes new answers. Each model keeps its own.`,
   instr: () => "Every new chat starts with these: the model reads them before your first message. A chat can change its own from its ⋯ menu.",
   connect: () => "Any OpenAI- or Anthropic-compatible app or coding agent works with these.",
+  phone: () => "Open Mantissa on your phone: at home on the same Wi-Fi, away over Tailscale. Nothing goes through a cloud.",
   tools: () => "Local tool servers the model may call in this page's chat.",
   savings: () => "What each model's own API would have charged for the same tokens: the sidebar's Saved line.",
   data: () => `Chats, images and attached files are kept in this browser only (${fmt(S.chats.length)} chat${S.chats.length === 1 ? "" : "s"} now). The server keeps none of them. Model files are managed on Models.`,
@@ -417,6 +424,171 @@ function Connect() {
 }
 
 
+// ------------------------------------------------------------------ Use on your phone (serve/access.py): whether other
+// devices reach Mantissa (the server listens on every interface, or on this PC only), what they sign in with, a QR code
+// for each address a phone can open (at home: this PC's LAN addresses; anywhere: Tailscale's, its https one first), and
+// the steps for Tailscale and the Home screen.  The protection and the address change only on the PC itself (a phone
+// signed in with a guessed PIN must not turn it off); a phone signed in sees the page and may sign the others out.
+const MODES = [{id: "none", label: "None"}, {id: "pin", label: "PIN"}, {id: "password", label: "Password"}, {id: "apikey", label: "API key"}];
+const MODE_SAY = {none: "No protection", pin: "PIN", password: "Password", apikey: "API key"};
+const MODE_SUB = {
+  none: "Anyone on your Wi-Fi or your tailnet can open Mantissa. Never from the internet.",
+  pin: "4 to 8 digits, typed once on each phone. At home and over Tailscale only.",
+  password: "At least 8 characters. Also works from the internet (Tailscale Funnel, a forwarded port).",
+  apikey: "Each phone signs in once with the key; apps send it as before. Also works from the internet.",
+};
+// the page's state on the list: Off, Home (the LAN), Tailscale (its https address alone), Anywhere (both; "Home +
+// Tailscale" left the page's name no room)
+export function phoneState(a = S.access) {
+  if (!a) return "";
+  const ts = a.tailscale && (a.tailscale.serve || (a.listen.all && a.tailscale.ip));
+  return a.listen.all ? (ts ? "Anywhere" : "Home") : ts ? "Tailscale" : "Off";
+}
+// the addresses as cards, the best first: Tailscale's https (it installs as an app), then home, then Tailscale's http
+function phoneAddresses(a) {
+  const ts = a.tailscale || {}, port = a.listen.port, out = [];
+  if (ts.serve) out.push({key: "ts-https", icon: "globe", title: "Anywhere, with Tailscale", tag: "HTTPS · installs as an app", url: ts.serve.url, best: true});
+  if (a.listen.all) {
+    for (const l of a.lan) out.push({key: l.ip, icon: "home", title: "At home", tag: l.name ? `Same network · ${l.name}` : "Same network", url: l.url});
+    if (ts.ip && !ts.serve) out.push({key: "ts", icon: "globe", title: "Anywhere, with Tailscale", tag: ts.name ? ts.ip : "Tailscale address",
+                                      url: `http://${ts.name || ts.ip}:${port}/`});
+  }
+  return out;
+}
+const QrCard = ({c}) => html`<div class=${`qr-card${c.best ? " is-best" : ""}`}>
+  <span class="qr-card__code" dangerouslySetInnerHTML=${{__html: qrSvg(c.url, `QR code: ${c.url}`)}}></span>
+  <span class="qr-card__text">
+    <span class="qr-card__title"><${Icon} name=${c.icon} sm/>${c.title}</span>
+    <span class=${`badge ${c.best ? "badge--ok" : "badge--muted"} qr-card__tag`}><i class="badge__dot"></i>${c.tag}</span>
+    <span class="qr-card__url"><code>${c.url}</code>
+      <button type="button" class="icon-btn icon-btn--sm" aria-label=${`Copy ${c.url}`} title="Copy" onClick=${() => copyText(c.url)}><${Icon} name="copy" sm/></button></span>
+  </span></div>`;
+// numbered steps (keycap-like figures)
+const Steps = ({items}) => html`<ol class="num-steps">${items.map((s) => html`<li><span>${s}</span></li>`)}</ol>`;
+// links the user follows (nothing is loaded from them: the page stays offline)
+const TS_LINKS = {download: "https://tailscale.com/download", dns: "https://login.tailscale.com/admin/dns"};
+const Ext = ({href, children}) => html`<a href=${href} target="_blank" rel="noopener noreferrer">${children}</a>`;
+
+function Phone() {
+  const a = S.access;
+  const [pick, setPick] = useState(null), [secret, setSecret] = useState(""), [busy, setBusy] = useState(false), [show, setShow] = useState(false);
+  useEffect(() => { if (!a) loadAccess(); }, []);
+  if (!a) return html`<p class="set-note">${S.conn === "down" ? "Mantissa can't be reached." : "Reading the access settings…"}</p>`;
+  const mode = pick || a.mode, local = a.local, port = a.listen.port, ts = a.tailscale || {};
+  const run = async (f, ok) => {
+    setBusy(true);
+    try { const out = await f(); if (ok) ok(out); } catch (e) { toast("error", "Not changed", e.message, 6000); }
+    setBusy(false); loadAccess();
+  };
+  const listen = (on, restart = false) => run(() => api("api/access/listen", {method: "POST", body: {on, restart}}), (out) => {
+    if (out.applied === "restarting") { toast("info", "Starting again", "Mantissa starts again on the new address; this page reloads when it's back.", 8000); reloadWhenBack(); }
+    else if (out.applied === "now" && on) toast("success", "Your phone can reach Mantissa", a.os === "windows" ? "If Windows asks whether Python may use your networks, allow Private networks." : "Scan a code below.", 7000);
+    else if (out.applied === "now") toast("success", "This PC only", "Other devices can't reach Mantissa now.");
+  });
+  const setMode = async (m) => {
+    if (m === "none" && !(await confirmDialog("Use no protection?", "<p>Anyone on your Wi-Fi or your tailnet can then open Mantissa and use the model, without a PIN. " +
+        "Requests from the internet stay refused.</p>", "Use no protection", true))) return;
+    run(() => api("api/access", {method: "POST", body: m === "pin" || m === "password" ? {mode: m, secret} : {mode: m}}), (out) => {
+      if (out.key) store.set("apikey", out.key);          // (the key guards this PC's page too: this browser keeps it)
+      setPick(null); setSecret("");
+      toast("success", m === "none" ? "No protection" : `${MODE_SAY[m]} saved`, m === "none" ? "" : "Every other device signs in again.");
+    });
+  };
+  const newKey = async () => {
+    if (!(await confirmDialog("Make a new API key?", "<p>Apps and phones that use the old key stop working until they get the new one. " +
+        "This browser keeps the new key.</p>", "Make a new key", true))) return;
+    run(() => api("api/access/key", {method: "POST", body: {}}), (out) => { store.set("apikey", out.key); setShow(true); toast("success", "New API key", "Copy it into your apps."); });
+  };
+  const signOut = () => run(() => api("api/access/signout", {method: "POST", body: {}}), (out) =>
+    toast("success", out.signed_out ? `${out.signed_out} device${out.signed_out === 1 ? "" : "s"} signed out` : "No other device was signed in"));
+  const okSecret = mode === "pin" ? /^\d{4,8}$/.test(secret) : secret.length >= 8;
+  const cards = phoneAddresses(a);
+  const pending = a.listen.want != null && a.listen.want !== a.listen.all;
+  const key = a.api_key || {}, keyText = key.key ? (show ? key.key : "•".repeat(Math.min(32, key.key.length))) : "";
+  const cmd = `tailscale serve --bg ${port}`;
+  const winTs = a.os === "windows";
+  return html`
+    ${local ? null : html`<div class="callout callout--info"><${Icon} name="info" sm/><span>You're on another device. The protection and the address change on the PC Mantissa runs on.</span></div>`}
+    <${Group} cap="Connection" note=${a.os === "windows" && local ? "The first time, Windows asks whether Python may use your networks: tick Private networks and choose Allow. Your Wi-Fi must be a Private network in Windows' settings." : null}>
+      <${Row} icon="wifi" label="Let your phone reach Mantissa"
+        sub=${a.listen.fixed ? `Started with --host ${a.listen.host}: it listens there until it starts without it.`
+          : a.listen.all ? html`Your home network and Tailscale reach it at port <span class="num">${port}</span>, not only ${here("this PC", "your PC")}.`
+          : `Off: only ${here("this PC", "your PC")} opens it. On: your home network and Tailscale too, with the protection below.`}>
+        <${Switch} on=${a.listen.all} label="Let your phone reach Mantissa" disabled=${!local || busy || !!a.listen.fixed}
+          onChange=${(on) => listen(on)}/><//>
+      ${pending ? html`<div class="set-block"><div class="callout callout--warn"><${Icon} name="warning" sm/>
+        <span>${a.listen.want ? "Saved: other devices can reach Mantissa" : `Saved: ${here("this PC", "your PC")} only`} once it starts again. ${a.listen.restarts ? `The model loads again, ${loadTime()}.` : "Start Mantissa again to apply it."}</span>
+        ${a.listen.restarts && local ? html`<button type="button" class="btn btn--primary btn--sm" disabled=${busy} onClick=${() => listen(a.listen.want, true)}>Start again now</button>` : null}</div></div>` : null}<//>
+
+    <${Group} cap="Protection" extra=${html`<span class="set-cap-note">${MODE_SAY[a.mode]}${a.mode === "pin" || a.mode === "password" ? (a.secret[a.mode] ? " · set" : " · not set") : ""}</span>`}
+      note=${html`From the internet only a password or the API key work: a PIN or no protection is refused there. Apps on other devices use the API key on <code>/v1/*</code> (<code>Authorization: Bearer</code> or <code>x-api-key</code>); with a PIN or a password and no key, only signed-in browsers use the API. This PC never signs in.`}>
+      <div class="set-block">
+        <${Seg} options=${MODES.map((o) => ({...o, title: MODE_SUB[o.id]}))} value=${mode} label="Protection" cls="seg--fill"
+          onChange=${(m) => { if (local) { setPick(m === a.mode ? null : m); setSecret(""); } }}/>
+        <p class="set-row__sub">${MODE_SUB[mode]}</p>
+        ${!local ? null : mode === "pin" || mode === "password" ? html`
+          <div class="phone-secret">
+            <input class=${`input${mode === "pin" ? " input--pin" : ""}`} type="password" autocomplete="new-password" aria-label=${mode === "pin" ? "New PIN" : "New password"}
+              placeholder=${a.mode === mode && a.secret[mode] ? `A new ${mode === "pin" ? "PIN" : "password"}` : mode === "pin" ? "4 to 8 digits" : "At least 8 characters"}
+              inputmode=${mode === "pin" ? "numeric" : undefined} maxLength=${mode === "pin" ? 8 : 200} value=${secret}
+              onInput=${(e) => setSecret(mode === "pin" ? e.target.value.replace(/\D/g, "") : e.target.value)}
+              onKeyDown=${(e) => { if (e.key === "Enter" && okSecret) setMode(mode); }}/>
+            <button type="button" class="btn btn--primary" disabled=${!okSecret || busy} onClick=${() => setMode(mode)}>
+              ${a.mode === mode && a.secret[mode] ? `Change ${mode === "pin" ? "PIN" : "password"}` : `Use this ${mode === "pin" ? "PIN" : "password"}`}</button>
+          </div>` : mode !== a.mode ? html`<div class="phone-secret">
+            <button type="button" class=${`btn ${mode === "none" ? "btn--danger" : "btn--primary"} btn--sm`} disabled=${busy} onClick=${() => setMode(mode)}>
+              ${mode === "none" ? "Use no protection" : key.set ? "Use the API key" : "Make a key and use it"}</button></div>` : null}
+        ${a.mode === "none" && !pick && a.listen.all ? html`<div class="callout callout--warn"><${Icon} name="warning" sm/><span>No protection: anyone on your network can use Mantissa. Choose a PIN or a password.</span></div>` : null}
+      </div>
+      ${key.set && local ? html`<${Row} icon="key" label="API key" cls="set-row--key"
+          sub=${key.from === "command line" ? "Given with --api-key or MANTISSA_API_KEY: change it there." : "For apps on /v1/*, this PC's too. This browser keeps it."}>
+          <code class="phone-key num">${keyText}</code>
+          <button type="button" class="icon-btn icon-btn--sm" aria-label=${show ? "Hide the key" : "Show the key"} title=${show ? "Hide" : "Show"} onClick=${() => setShow(!show)}><${Icon} name=${show ? "eye-off" : "eye"} sm/></button>
+          <button type="button" class="icon-btn icon-btn--sm" aria-label="Copy the API key" title="Copy" onClick=${() => copyText(key.key)}><${Icon} name="copy" sm/></button>
+          ${key.from === "command line" ? null : html`<button type="button" class="btn btn--secondary btn--sm" disabled=${busy} onClick=${newKey}>New key</button>`}<//>` : null}
+      <${Row} icon="phone" label="Signed-in devices"
+        sub=${a.sessions ? `${fmt(a.sessions)} device${a.sessions === 1 ? " stays" : "s stay"} signed in until the PIN, the password or the key changes.` : "None yet. A device signs in once and stays signed in."}>
+        <button type="button" class="btn btn--secondary btn--sm" disabled=${busy || !(a.sessions - (a.signed_in ? 1 : 0))} onClick=${signOut}>
+          <${Icon} name="logout" sm/>Sign out ${a.signed_in ? "other devices" : "every device"}</button><//><//>
+
+    <${Group} cap="Open it on your phone" cls=${cards.length ? "set-group--qr" : ""}
+      note=${cards.length ? "Point the phone's camera at a code and tap the link it shows. The phone must be on the same Wi-Fi, or on Tailscale." : null}>
+      ${cards.length ? cards.map((c) => html`<${QrCard} key=${c.key} c=${c}/>`) : html`<div class="phone-empty">
+        <${Icon} name="phone"/><span><b>No address for your phone yet</b>
+        <span>${a.listen.all ? "This PC shows no home network. Connect it to your Wi-Fi or router, or set up Tailscale below." : "Turn on “Let your phone reach Mantissa” above, or give it an HTTPS address with Tailscale below."}</span></span></div>`}<//>
+
+    <${Group} cap="Anywhere, with Tailscale" extra=${html`<span class=${`badge ${ts.running ? "badge--ok" : ts.installed ? "badge--warn" : "badge--muted"}`}><i class="badge__dot"></i>
+        ${ts.running ? (ts.name ? ts.name.split(".")[0] : "On") : ts.installed ? "Not connected" : `Not found on ${here("this PC", "your PC")}`}</span>`}
+      note="Tailscale links your devices privately, wherever they are: no port to open on the router, nothing on the public internet.">
+      <div class="set-block">
+        <${Steps} items=${[
+          html`Install Tailscale on ${here("this PC", "your PC")} and sign in: <${Ext} href=${TS_LINKS.download}>tailscale.com/download</${Ext}>.`,
+          html`Install Tailscale on your phone (App Store or Google Play) and sign in with the <b>same account</b>.`,
+          ts.serve ? html`Scan the Tailscale code above: it opens over HTTPS.`
+            : html`Turn on the switch above and scan the Tailscale code - or better, give Mantissa an HTTPS address:`]}/>
+        <div class="phone-https">
+          <b>HTTPS with <code>tailscale serve</code></b>
+          <span class="set-row__sub">A real https address: the phone can install Mantissa as an app, and the switch above can stay off (Tailscale brings the phone to ${here("this PC", "your PC")} itself).</span>
+          <${Steps} items=${[
+            html`In the <${Ext} href=${TS_LINKS.dns}>Tailscale admin console</${Ext}>, under DNS, turn on <b>MagicDNS</b> and <b>HTTPS Certificates</b>.`,
+            html`Run this once on ${here("this PC", "your PC")}${winTs ? " (in PowerShell or Terminal)" : ""}:`]}/>
+          <div onClick=${onCodeClick} dangerouslySetInnerHTML=${{__html: codeBlock(winTs ? "powershell" : "bash", cmd)}}></div>
+          ${ts.serve ? html`<div class=${`callout ${ts.serve.funnel ? "callout--warn" : "callout--ok"}`}><${Icon} name=${ts.serve.funnel ? "warning" : "check"} sm/>
+              <span>${ts.serve.funnel ? html`Funnel is on: <code>${ts.serve.url}</code> is open to the whole internet. Only a password or the API key work there.`
+                : html`Served at <code>${ts.serve.url}</code>: its code is first above.`}</span></div>`
+            : html`<span class="set-row__sub">${ts.running ? "Not served yet: this page shows its code once it is." : "Once Tailscale runs, this page shows the address."} To stop serving: <code>tailscale serve --https=443 off</code></span>`}
+        </div>
+      </div><//>
+
+    <${Group} cap="Add it to your Home screen" note="It then opens full screen, like an app. On iPhone the Home-screen app signs in once more: it keeps its own sign-in.">
+      <div class="phone-home">
+        <div><b><${Icon} name="phone" sm/>iPhone and iPad</b>
+          <${Steps} items=${[html`Open the address in <b>Safari</b>.`, html`Tap <b>Share</b> (the square with the arrow).`, html`Tap <b>Add to Home Screen</b>, then <b>Add</b>.`]}/></div>
+        <div><b><${Icon} name="phone" sm/>Android</b>
+          <${Steps} items=${[html`Open the address in <b>Chrome</b>.`, html`Tap the <b>⋮</b> menu.`, html`Tap <b>Add to Home screen</b> (<b>Install app</b> over https), then <b>Add</b>.`]}/></div>
+      </div><//>`;
+}
+
 // ------------------------------------------------------------------ Data
 function Data() {
   return html`<${Group}>
@@ -614,7 +786,7 @@ function About() {
 }
 
 // ------------------------------------------------------------------ the dialog
-const BODIES = {general: General, chat: ChatDefaults, instr: Instructions, connect: Connect,
+const BODIES = {general: General, chat: ChatDefaults, instr: Instructions, connect: Connect, phone: Phone,
                 tools: Tools, savings: Savings, data: Data, about: About};
 export function SettingsDialog() {
   const box = useRef(null), panel = useRef(null), body = useRef(null);
@@ -625,7 +797,7 @@ export function SettingsDialog() {
   const [q, setQ] = useState("");
   const [saved, flashSaved] = useSaved();
   useEffect(() => {
-    loadShared(); loadMcp(); loadCtxInfo(); loadPortInfo(); loadThinkBudget(); loadUpdate();
+    loadShared(); loadMcp(); loadCtxInfo(); loadPortInfo(); loadThinkBudget(); loadUpdate(); loadAccess();
     const ret = document.activeElement;
     // the keyboard starts on the dialog itself, not on the page picked: a ring there would only repeat its fill and
     // notch (Tab goes on to the search, then the pages)

@@ -105,11 +105,19 @@ export function headers(json = false) {
   if (json) h["Content-Type"] = "application/json";
   return h;
 }
+// another device whose sign-in ended (Settings > Use on your phone: signed out from elsewhere, the PIN changed): the
+// server's 401 says sign_in, and the page goes back to the sign-in page (an API-key 401 on this PC says nothing of it)
+export async function signInAgain(r) {
+  if (r.status !== 401) return false;
+  try { if ((await r.clone().json()).sign_in) { location.reload(); return true; } } catch (e) { /* not the gate's */ }
+  return false;
+}
 // a JSON request; an error carries the server's own message
 export async function api(path, {method = "GET", body, signal} = {}) {
   const r = await fetch(path, {method, headers: headers(body !== undefined), signal,
                                body: body === undefined ? undefined : JSON.stringify(body)});
   if (!r.ok) {
+    await signInAgain(r);
     let msg = `HTTP ${r.status}`;
     try { const e = (await r.json()).error; msg = (e && e.message) || (typeof e === "string" && e) || msg; } catch (e) { /* not json */ }
     if (r.status === 401) msg = "This server needs its API key: add it in Settings › Connect your tools.";

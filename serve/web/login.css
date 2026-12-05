@@ -1,0 +1,18 @@
+/* serve/web/login.css - the sign-in page another device sees before the app (login.html): one card on the ground, the
+   app's controls (components.css) and tokens (mantissa.css). */
+.signin { min-height: 100%; display: grid; place-items: center; box-sizing: border-box;
+          padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); }
+.signin__card { width: 100%; max-width: 360px; box-sizing: border-box; padding: 28px 24px 22px; border-radius: var(--mt-panel-r, 24px);
+                background: var(--st-side); display: flex; flex-direction: column; }
+.signin__brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.signin__brand h1 { margin: 0; font-size: 22px; font-weight: var(--st-fw-black, 800); letter-spacing: -.02em; }
+.signin__lead { margin: 0 0 20px; color: var(--st-ink-soft); font-size: 14px; line-height: 1.5; }
+.signin__label { font-size: 12.5px; font-weight: var(--st-fw-bold, 700); color: var(--st-ink-soft); margin-bottom: 7px; }
+.signin__input { height: 44px; font-size: 16px; background: var(--st-fill); }   /* (16px: iOS zooms into smaller fields) */
+.signin__input.is-pin { font-family: var(--st-font-mono); letter-spacing: .4em; font-size: 20px; text-align: center; }
+.signin__msg { min-height: 20px; margin: 8px 0 10px; font-size: 13px; line-height: 1.45; color: var(--st-danger-text); }
+.signin__msg.is-wait { color: var(--st-warn-text); font-variant-numeric: tabular-nums; }
+.signin__go { width: 100%; height: 44px; }
+.signin__foot { margin: 16px 0 0; font-size: 12px; line-height: 1.5; color: var(--mt-ink-faint, var(--st-ink-muted)); }
+.signin.is-refused .signin__label, .signin.is-refused .signin__input, .signin.is-refused .signin__go { display: none; }
+.signin.is-refused .signin__msg { color: var(--st-ink-soft); }

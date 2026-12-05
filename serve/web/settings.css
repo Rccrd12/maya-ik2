@@ -346,6 +346,54 @@
 .price__none { display: flex; align-items: center; gap: 7px; margin: -4px 0 0; font-size: 12.5px; color: var(--st-ink-muted); }
 .price__foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 
+/* ---------------------------------------------------------------- Use on your phone */
+/* the protection: the four choices across the group, the field for a new PIN or password and its button beside it */
+.seg--fill { display: flex; align-self: stretch; }
+.seg--fill button { flex: 1 1 0; }
+.phone-secret { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.phone-secret .input { flex: 0 1 280px; min-width: 0; height: 34px; }   /* (as tall as its button beside it) */
+.phone-secret .callout { flex: 1 1 100%; }
+.input.input--pin { font-family: var(--st-font-mono); letter-spacing: .3em; }
+.input.input--pin::placeholder { font-family: var(--st-font); letter-spacing: normal; }
+.set-row--key .set-row__ctl { gap: 4px; }
+.phone-key { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 6px; padding: 6px 10px;
+             border-radius: var(--mt-r-chip, 7px); background: var(--st-inset); font-family: var(--st-font-mono); font-size: 12.5px; color: var(--st-ink-soft); }
+.set-foot-note code, .callout code, .phone-https code, .set-row__sub code { font-family: var(--st-font-mono); font-size: .92em; overflow-wrap: anywhere; }
+/* a QR code per address: the code on its white tile (a scanner needs the light edge, in either theme), what it opens */
+.set-group--qr { padding: 0 20px; }
+.qr-card { display: flex; align-items: center; gap: 22px; padding: 18px 0; }
+.qr-card__code { flex: none; width: 152px; height: 152px; padding: 0; border-radius: var(--mt-r-ctl, 8px); overflow: hidden; background: #fff;
+                 box-shadow: 0 0 0 1px var(--mt-edge, var(--st-line-strong)); }
+.qr-card__code svg { display: block; width: 100%; height: 100%; }
+.qr-card.is-best .qr-card__code { box-shadow: 0 0 0 1px var(--mt-edge, var(--st-line-strong)), 0 0 0 4px var(--st-ok-tint); }
+.qr-card__text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.qr-card__title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
+.qr-card__title .st-icon { color: var(--st-ink-muted); }
+.qr-card__tag { height: 22px; font-size: 12px; }
+.qr-card__url { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.qr-card__url code { min-width: 0; padding: 5px 9px; border-radius: var(--mt-r-chip, 7px); background: var(--st-inset); font-family: var(--st-font-mono);
+                     font-size: 13px; color: var(--st-ink); overflow-wrap: anywhere; }
+.phone-empty { display: flex; align-items: flex-start; gap: 14px; padding: 20px 0; }
+.phone-empty > .st-icon { box-sizing: content-box; padding: 7px; border-radius: var(--mt-r-ctl, 8px); background: var(--st-fill-hover); color: var(--st-ink-muted); }
+.phone-empty > span { display: flex; flex-direction: column; gap: 3px; line-height: 1.45; font-size: 13px; color: var(--st-ink-muted); }
+.phone-empty b { font-size: 14.5px; color: var(--st-ink); }
+/* numbered steps: each figure a small key */
+.num-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 10px; }
+.num-steps li { counter-increment: step; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: baseline;
+            font-size: 13.5px; line-height: 1.5; color: var(--st-ink-soft); }
+.num-steps li::before { content: counter(step); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; box-sizing: border-box;
+                    border: 1px solid var(--mt-kbd-bd, var(--st-line-strong)); background: var(--mt-kbd-bg, var(--st-inset)); color: var(--mt-kbd-ink, var(--st-ink-soft));
+                    font-family: var(--st-font-mono); font-size: 11.5px; font-weight: 700; transform: translateY(-1px); }
+.num-steps b { color: var(--st-ink); }
+.num-steps a, .set-row__sub a { color: var(--st-accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.phone-https { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 16px; border-radius: var(--mt-r-ctl, 8px); background: var(--st-inset); }
+.phone-https > b { font-size: 14px; }
+.phone-https .code { margin: 0; }
+.phone-home { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; padding: 18px 0; }
+.phone-home > div { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.phone-home > div > b { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.phone-home > div > b .st-icon { color: var(--st-ink-muted); }
+
 /* ---------------------------------------------------------------- narrower windows */
 @media (max-width: 1023px) and (min-width: 768px) {
   .dialog.settings { grid-template-columns: 232px minmax(0, 1fr); }
@@ -436,6 +484,13 @@
   .price { padding: 16px; }
   .price__grid { grid-template-columns: minmax(0, 1fr); }
   .set-cap-row { flex-wrap: wrap; }
+  .qr-card { flex-direction: column; align-items: stretch; gap: 14px; }
+  .qr-card__code { align-self: center; width: 176px; height: 176px; }
+  .phone-home { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .seg--fill button { padding: 0 6px; }
+  .phone-secret .input { flex: 1 1 100%; height: 40px; font-size: 16px; }   /* (16px: iOS zooms into a smaller field) */
+  .phone-secret .btn { height: 40px; }
+  .phone-key { max-width: none; flex: 1 1 100%; margin: 0; }
   .set-cap-note { text-align: left; }
 }
 /* (a narrow phone: the way back is its arrow alone, so a long page name keeps the middle) */

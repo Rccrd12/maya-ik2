@@ -56,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import gpu_map, loop_guard, model_api, model_pull, models, savings  # noqa: E402
-from serve import attach  # noqa: E402
+from serve import access, attach  # noqa: E402  (access: Settings > Use on your phone)
 from serve import transcript as transcript_log  # noqa: E402  every answer's text, live (transcript.log)
 
 from serve.frontend import (CALL_END, CALL_START, ChatTemplate, Event, OutputParser,  # noqa: E402
@@ -2339,6 +2339,10 @@ class Service:
         self.stopping = False            # the server is ending: a request still queued is refused, not started
         self.embeddings = threading.local()           # the current request's image embeddings file (GENI)
         self.api_key = ""                              # when set, /v1/* needs it (Bearer or x-api-key)
+        self.api_key_from = None                       # where it came from: "command line", "config" or "page"
+        self.access = access.Access()                  # who else may come in (Settings > Use on your phone)
+        self.host_from = None                          # "--host": the command line fixed the address, the page can't
+        self.httpd = None                              # the listening server (rebind() replaces it)
         self.response_limits = limits_from_env()
         self.responses = ResponseStore.from_limits(self.response_limits)
         self.response_jobs = BackgroundJobs(self.responses, self.response_limits)
@@ -2801,6 +2805,96 @@ class Service:
             except OSError as e:
                 print(f"[mantissa] could not change the port in {script.name}: {e}", flush=True)
 
+    # -------------------------------------------------------------- Settings > Use on your phone (serve/access.py)
+    def access_info(self, who, session=None) -> dict:
+        """The page's state: the mode, where the server listens, the addresses a phone can use (this PC's LAN ones, its
+        Tailscale address and name, an https address `tailscale serve` already proxies here), the signed-in devices.  The
+        API key itself only to this PC; a PIN's or password's hash never."""
+        host, port = getattr(self, "listen", None) or ("127.0.0.1", None)
+        local, keys = who.cls == "loopback", key_list(self.api_key)
+        everywhere = host not in ("127.0.0.1", "localhost", "::1")
+        return {"mode": self.access.mode(self.api_key), "chosen": self.access.chosen(),
+                "secret": {m: self.access.has_secret(m) for m in ("pin", "password")},
+                "local": local, "client": who.cls, "https": who.https, "signed_in": bool(session),
+                "listen": {"all": everywhere, "want": self.access.listen(), "host": host, "port": port, "fixed": self.host_from,
+                           "saved": self.access.path is not None,
+                           "restarts": bool(os.environ.get("MANTISSA_RESTART_ON_UPDATE"))},
+                "api_key": {"set": bool(keys), "from": self.api_key_from, "key": keys[0] if local and keys else None},
+                "sessions": self.access.sessions(),
+                "lan": [dict(a, url=f"http://{a['ip']}:{port}/") for a in access.lan_addresses()] if port else [],
+                "tailscale": access.tailscale_info(port) if port else None,
+                "os": "windows" if os.name == "nt" else "mac" if sys.platform == "darwin" else "linux"}
+
+    def set_access_mode(self, mode, secret=None, keep=None) -> dict:
+        """The protection: none, a PIN, a password or the API key (made here when the server has none).  Every
+        signed-in device but the page's own must sign in again."""
+        if mode not in access.MODES:
+            raise ValueError("the mode is one of " + ", ".join(access.MODES))
+        if mode in ("pin", "password") and secret is not None:
+            access.check_secret(mode, secret)
+        made = None
+        if mode == "apikey" and not key_list(self.api_key):
+            made = access.new_api_key()
+            self._store_key(made)
+        self.access.set_mode(mode, secret, keep=keep)
+        print(f"[mantissa] other devices: {ACCESS_NAMES[mode]}" + (" (a new API key was made)" if made else ""), flush=True)
+        return {"mode": mode, "made_key": made is not None, "key": made}   # (the page keeps it: this PC needs it too)
+
+    def regenerate_key(self, keep=None) -> dict:
+        """A new API key in place of the old one (in the run config if it was there, else in remote-access.json);
+        devices signed in with the old one sign in again."""
+        if self.api_key_from == "command line":
+            raise ValueError("this key was given with --api-key or MANTISSA_API_KEY: change it there")
+        key = access.new_api_key()
+        self._store_key(key)
+        if self.access.mode(self.api_key) == "apikey":
+            self.access.drop_sessions(keep)
+        print("[mantissa] a new API key: apps using the old one need the new one", flush=True)
+        return {"key": key}
+
+    def _store_key(self, key: str):
+        if self.api_key_from == "config" and self.config_path:
+            p = Path(self.config_path)
+            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
+            cfg["api_key"] = key
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+            os.replace(tmp, p)
+        else:
+            self.access.set_api_key(key)
+            self.api_key_from = "page"
+        self.api_key = key
+
+    def set_listen(self, on: bool, restart: bool = False) -> dict:
+        """Let other devices reach Mantissa (every interface) or this PC only.  Saved for the next starts, and applied now
+        without a restart (rebind: the model stays loaded).  Where the address cannot be swapped live, the answer says so
+        ("restart": the page offers it, the model loads again) - with `restart` Mantissa then starts again on it when
+        mantissa.py started it ("restarting"); else it applies from the next start."""
+        host, port = getattr(self, "listen", None) or ("127.0.0.1", None)
+        if self.host_from:
+            raise ValueError(f"Mantissa was started with --host {host}: that address stays until it is started without it")
+        self.access.set_listen(on)
+        want = "0.0.0.0" if on else "127.0.0.1"
+        applied = "now"
+        if want != host and self.httpd is not None:
+            try:
+                rebind(self, want)
+            except OSError as e:
+                print(f"[mantissa] could not move to {want}:{port} at once ({e})", flush=True)
+                can = bool(os.environ.get("MANTISSA_RESTART_ON_UPDATE") and self.config_path and self.access.path)
+                if can and restart:
+                    self._restart_busy()
+                    self._restart_into(Path(self.config_path), "access")
+                    applied = "restarting"
+                else:
+                    applied = "restart" if can else "next start"
+        print(f"[mantissa] other devices {'can' if on else 'cannot'} reach Mantissa" +
+              {"now": "", "restarting": ": it starts again", "restart": " once it starts again",
+               "next start": " from its next start"}[applied], flush=True)
+        if on and applied == "now" and os.name == "nt":
+            print("       Windows may ask whether Python may use your networks: allow Private networks", flush=True)
+        return {"on": on, "applied": applied}
+
     # -------------------------------------------------------------- the Models page (serve/models.py)
     def models_root(self) -> Path:
         """Where the configs are: beside this server's own (mantissa.py's folder)."""
@@ -3032,6 +3126,7 @@ class Service:
         time.sleep(0.5)                                  # (the answer to the page goes out first)
         with self.fifo:                                  # the request in flight finishes first
             print(f"[mantissa] starting again with {name} ..." if why == "switch" else
+                  "[mantissa] starting again on the new address ..." if why == "access" else
                   f"[mantissa] starting again with {name}'s new engine settings ...", flush=True)
             self.close_for_restart()
             os._exit(RESTART_EXIT)
@@ -5410,8 +5505,7 @@ def make_handler(svc: Service):
                                           "MANTISSA_MODEL_MANAGEMENT=1, turns it on)"})
                 return False
             if manage and not svc.api_key:
-                ip = self.client_address[0] if self.client_address else ""
-                if ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                if self.who is None or self.who.cls != "loopback":   # (a proxy on this PC is not this PC: access.py)
                     self._json(403, {"error": "set an API key to download, delete or switch models over the network"})
                     return False
             return True
@@ -5712,15 +5806,173 @@ def make_handler(svc: Service):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _authorized(self) -> bool:
-            if not svc.api_key:
-                return True
+        def _key_given(self) -> str:
             auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-            if given and any(hmac.compare_digest(given.encode(), k.encode()) for k in key_list(svc.api_key)):
+            return auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
+
+        def _key_ok(self) -> bool:
+            given = self._key_given()
+            return bool(given) and any(hmac.compare_digest(given.encode(), k.encode()) for k in key_list(svc.api_key))
+
+        def _authorized(self) -> bool:
+            # the API key when the server has one - or a browser signed in on another device (its page has no key)
+            if not svc.api_key or self.session or self._key_ok():
                 return True
             self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
             return False
+
+        # ------------------------------------------------------------ who may come in (serve/access.py)
+        who = None                                      # access.Client: where this request comes from
+        session = None                                  # the sign-in cookie's token, when it is a live one
+
+        def _cookie(self):
+            m = re.search(r"(?:^|;)\s*" + access.COOKIE + r"=([A-Za-z0-9_-]{20,200})", self.headers.get("Cookie") or "")
+            return m.group(1) if m else None
+
+        def _gate(self, path: str) -> bool:
+            """This PC goes on (to the API key checks of before); another device goes on signed in (the cookie), with the
+            API key, or - with no protection chosen - from home or Tailscale.  Else only the sign-in page and its files:
+            the app's address answers with the sign-in page, anything else with 401 (403 where this mode never lets this
+            client in, 429 while its wrong keys lock it out)."""
+            self.who = w = access.client(self.client_address[0] if self.client_address else "", self.headers)
+            self.session = None
+            if w.cls == "loopback":
+                return True
+            tok = self._cookie()
+            if tok and svc.access.session_ok(tok):
+                self.session = tok
+                return True
+            if path in SIGN_IN_FILES or path.startswith("/fonts/"):
+                return True
+            if svc.api_key and self._key_given():
+                # an API client: the key, counted like a sign-in (a guessable key behind Funnel must not be guessed)
+                wait = svc.access.wait_s(w.key)
+                if wait > 0:
+                    return self._refuse(429, f"too many wrong keys: try again in {math.ceil(wait)} s", wait)
+                if self._key_ok():
+                    return True
+                svc.access.login(w.key, None)           # (counts the failure)
+            mode = svc.access.mode(svc.api_key)
+            if mode == "none" and access.mode_allowed("none", w.cls):
+                return True
+            if self.command == "GET" and path == "":
+                self._sign_in_page()
+                return False
+            if not access.mode_allowed(mode, w.cls):
+                return self._refuse(403, NOT_HERE[mode])
+            return self._refuse(401, "sign in first: open Mantissa's address in a browser, or send the API key")
+
+        def _refuse(self, code, message, wait=0) -> bool:
+            body = json.dumps({"error": {"type": "authentication_error" if code == 401 else "permission_error" if code == 403
+                                         else "rate_limit_error", "message": message}, "sign_in": code == 401}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            if wait:
+                self.send_header("Retry-After", str(math.ceil(wait)))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+
+        def _sign_in_page(self):
+            body = (ROOT / "serve" / "web" / "login.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")    # (a sign-in form in another site's frame: clickjacking)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _session_cookie(self, token, max_age):
+            secure = "; Secure" if self.who is not None and self.who.https else ""
+            self.send_header("Set-Cookie", f"{access.COOKIE}={token}; Path=/; Max-Age={max_age}; HttpOnly; "
+                                           f"SameSite=Strict{secure}")
+
+        def _sign_in_state(self):
+            w, mode = self.who, svc.access.mode(svc.api_key)
+            needed = w.cls != "loopback" and not self.session and not (mode == "none" and access.mode_allowed(mode, w.cls))
+            self._json(200, {"mode": mode, "needed": needed, "allowed": access.mode_allowed(mode, w.cls),
+                             "message": None if access.mode_allowed(mode, w.cls) else NOT_HERE[mode],
+                             "wait": math.ceil(svc.access.wait_s(w.key)), "client": w.cls})
+
+        def _sign_in(self, path):
+            """POST /api/login {"secret"}: a session cookie for this browser; /api/logout ends it."""
+            body = self._body()
+            if not self._own_page("signing in works"):
+                return
+            w = self.who
+            if path == "/api/logout":
+                if self.session:
+                    svc.access.end_session(self.session)
+                self.send_response(200)
+                self._session_cookie("", 0)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "11")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+                return
+            mode = svc.access.mode(svc.api_key)
+            if w.cls == "loopback" or (mode == "none" and access.mode_allowed(mode, w.cls)):
+                self._json(200, {"ok": True, "needed": False})
+                return
+            if not access.mode_allowed(mode, w.cls) or mode == "none":
+                self._refuse(403, NOT_HERE[mode])
+                return
+            try:
+                req = json.loads(body or b"{}")
+                secret = req.get("secret") if isinstance(req, dict) else None
+            except ValueError:
+                secret = None
+            state, n = svc.access.login(w.key, secret, key_list(svc.api_key))
+            what = {"pin": "PIN", "password": "password", "apikey": "API key"}.get(mode, "secret")
+            if state == "ok":
+                token = svc.access.new_session(access.device_name(self.headers.get("User-Agent", "")))
+                print(f"[mantissa] signed in from {w.ip} ({w.cls}, {what})", flush=True)
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self._session_cookie(token, access.SESSION_S)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif state == "locked":
+                print(f"[mantissa] sign-in refused from {w.ip}: locked for {math.ceil(n)} s after wrong tries", flush=True)
+                self._refuse(429, f"too many wrong tries: try again in {math.ceil(n)} s", n)
+            elif state == "refused":
+                self._refuse(403, NOT_HERE[mode])
+            else:
+                print(f"[mantissa] wrong {what} from {w.ip} ({w.cls})", flush=True)
+                self._json(401, {"error": {"type": "authentication_error", "message": f"wrong {what}"}, "left": n})
+
+        def _access_post(self, path):
+            """Settings > Use on your phone.  The protection, the address and the key change only on this PC: a phone
+            signed in with a PIN must not be able to turn the protection off or lock the owner out.  Any signed-in
+            device may sign the others out."""
+            body = self._body()
+            if not self._own_page("the access can be changed"):
+                return
+            if path != "/api/access/signout" and self.who.cls != "loopback":
+                self._json(403, {"error": {"type": "permission_error", "message": "change this on the PC Mantissa runs on"}})
+                return
+            try:
+                req = json.loads(body or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("the request body must be a JSON object")
+                if path == "/api/access":
+                    out = svc.set_access_mode(req.get("mode"), req.get("secret"), keep=self.session)
+                elif path == "/api/access/listen":
+                    if not isinstance(req.get("on"), bool):
+                        raise ValueError('send {"on": true} or {"on": false}')
+                    out = svc.set_listen(req["on"], restart=req.get("restart") is True)
+                elif path == "/api/access/key":
+                    out = svc.regenerate_key(keep=self.session)
+                else:
+                    out = {"signed_out": svc.access.drop_sessions(self.session)}
+            except (TypeError, ValueError, OSError) as e:
+                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                return
+            self._json(200, out)
 
         def _response_owner(self):
             if not svc.api_key:
@@ -5825,7 +6077,7 @@ def make_handler(svc: Service):
             self._json(200, out)
 
         def do_DELETE(self):
-            if self._foreign_page():
+            if not self._gate(self.path.split("?")[0].rstrip("/")) or self._foreign_page():
                 return
             if self.path.split("?")[0].startswith("/v1/responses/"):
                 self._response_resource(delete=True)
@@ -5837,6 +6089,11 @@ def make_handler(svc: Service):
 
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/")
+            if not self._gate(path):
+                return
+            if path == "/api/login":
+                self._sign_in_state()
+                return
             if path == "/models/sse":
                 self._models_sse()
                 return
@@ -5953,6 +6210,12 @@ def make_handler(svc: Service):
                 # the dashboard's Port: where the server listens, and whether a new one applies at once
                 if self._authorized():
                     self._json(200, svc.port_info())
+            elif path == "/api/access":
+                # Settings > Use on your phone: this PC, or a device signed in (or with the key) - not one let in by "none"
+                if self.who.cls != "loopback" and not self.session and not self._key_ok():
+                    self._json(403, {"error": {"type": "permission_error", "message": "sign in to see this"}})
+                elif self._authorized():
+                    self._json(200, svc.access_info(self.who, self.session))
             elif path == "/api/turbo":
                 # the Turbo button (Settings > Chat defaults): on or off, and what it would change in the engine
                 if self._authorized():
@@ -6055,10 +6318,19 @@ def make_handler(svc: Service):
         def do_POST(self):
             TURN.clear() if TURN_TRACE else None
             turn_mark("http")
+            path = self.path.split("?")[0].rstrip("/")   # issue #55: Claude Code posts /v1/messages?beta=true
+            if not self._gate(path):
+                return
+            if path in ("/api/login", "/api/logout"):   # (no API key: signing in is how a browser gets past it)
+                if not self._foreign_page():
+                    self._sign_in(path)
+                return
             if not self._authorized() or self._foreign_page():
                 return
-            path = self.path.split("?")[0].rstrip("/")   # issue #55: Claude Code posts /v1/messages?beta=true
             try:
+                if path in ("/api/access", "/api/access/listen", "/api/access/key", "/api/access/signout"):
+                    self._access_post(path)
+                    return
                 if path in ("/models/load", "/models/unload"):
                     self._llamacpp_model(path.rsplit("/", 1)[1])
                     return
@@ -6701,9 +6973,48 @@ def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     svc.start_telemetry()
     httpd = Server((host, port), make_handler(svc))
     svc.listen = (host, httpd.server_address[1])         # (the dashboard's Port setting starts from it)
+    svc.httpd = httpd
     httpd.response_service = svc
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
+
+
+def rebind(svc: Service, host: str):
+    """Settings > Use on your phone: listen on `host` instead, same port, without a restart - the model stays loaded and
+    answers being written go on (their connections are not the listening socket).  Where the system lets both listen at
+    once (Windows: a wildcard beside a specific address) the new socket comes first; else (Linux) the old one closes and,
+    SO_REUSEADDR letting the port be bound again at once, the new one takes it - or, failing that, the old address comes
+    back.  OSError: still (or again) on the old address."""
+    old, (old_host, port) = svc.httpd, svc.listen
+    try:
+        new = Server((host, port), make_handler(svc))
+    except OSError:
+        new = None
+    old.shutdown()
+    old.socket.close()
+    if new is None:
+        try:
+            new = Server((host, port), make_handler(svc))
+        except OSError:
+            back = Server((old_host, port), make_handler(svc))
+            back.response_service, svc.httpd = svc, back
+            threading.Thread(target=back.serve_forever, daemon=True).start()
+            raise
+    new.response_service = svc
+    svc.httpd, svc.listen = new, (host, port)
+    threading.Thread(target=new.serve_forever, daemon=True).start()
+
+
+# what another device may fetch before it signs in: the sign-in page's own files and the icons a home screen asks for
+SIGN_IN_FILES = {"/api/login", "/api/logout", "/web/login.js", "/web/login.css", "/web/tokens.css", "/web/components.css",
+                 "/web/mantissa.css", "/web/sprite.svg", "/web/manifest.webmanifest", "/web/icon-32.png",
+                 "/web/icon-180.png", "/web/icon-192.png", "/web/icon-512.png"}
+NOT_HERE = {"none": "Mantissa takes requests from the internet only with a password or the API key "
+                    "(Settings > Use on your phone, on the PC it runs on)",
+            "pin": "a PIN works only at home or over Tailscale: from the internet Mantissa needs a password or the API key",
+            "password": "", "apikey": ""}
+ACCESS_NAMES = {"none": "no protection (home and Tailscale only)", "pin": "a PIN (home and Tailscale only)",
+                "password": "a password", "apikey": "the API key"}
 
 
 SHARED_KEYS = ("reasoning_effort", "temperature", "top_p", "top_k", "seed", "max_tokens", "experimental_speed_projection",
@@ -7145,6 +7456,12 @@ def main() -> int:
     open_transcript(cfg)
     if a.gpu is not None:
         cfg["gpu"] = int(a.gpu) if a.gpu.strip().isdigit() else a.gpu
+    # Settings > Use on your phone keeps its choices beside the configs (one file for every model); its listen switch wins
+    # over the config's "host", the command line's --host over both
+    remote = access.Access(Path(a.config).resolve().with_name(access.FILE) if a.config else None)
+    host_from = "--host" if a.host else None
+    if not a.host and remote.listen() is not None:
+        a.host = "0.0.0.0" if remote.listen() else "127.0.0.1"
     a.host = a.host or cfg.get("host") or "127.0.0.1"   # issue #26: the run scripts pass no --host, the config can
     try:                                                # before the minutes of loading: is the port free?
         Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
@@ -7264,7 +7581,10 @@ def main() -> int:
     svc.loop_guard = loop_guard_setting(cfg)            # (MANTISSA_LOOP_GUARD=0 or "loop_guard": false: off)
     if not svc.loop_guard:
         print("[mantissa] loop guard: off (a request's \"loop_guard\": true turns it on for that request)", flush=True)
-    svc.api_key = a.api_key or cfg.get("api_key", "")
+    svc.api_key = a.api_key or cfg.get("api_key", "") or remote.api_key()
+    svc.api_key_from = ("command line" if a.api_key else "config" if cfg.get("api_key") else
+                        "page" if remote.api_key() else None)
+    svc.access, svc.host_from = remote, host_from
     try:
         svc.cors_origins = parse_cors_origins(cfg.get("cors_origins"))
     except ValueError as e:
@@ -7319,9 +7639,11 @@ def main() -> int:
             print(f"       from other devices: http://{ip}:{a.port}/   (API: http://{ip}:{a.port}/v1)", flush=True)
         if not ips:
             print("       from other devices: http://<this PC's IP address>:" + str(a.port) + "/", flush=True)
-        if not svc.api_key:
-            print("       WARNING: no API key - anyone on your network can use this model. Add \"api_key\": \"...\" "
-                  "to the config (clients send it as their API key; the web page asks for it)", flush=True)
+        mode = remote.mode(svc.api_key)
+        print(f"       other devices need: {ACCESS_NAMES[mode]} (Settings > Use on your phone)", flush=True)
+        if mode == "none":
+            print("       WARNING: no protection - anyone on your network can use this model. Choose a PIN, a password "
+                  "or the API key in Settings > Use on your phone", flush=True)
         if os.name == "nt":
             print("       nothing arrives? Windows Firewall blocks it until allowed: accept its prompt for Python, or run "
                   "in an admin PowerShell:\n         New-NetFirewallRule -DisplayName \"Mantissa " + str(a.port) + "\" "
@@ -7343,7 +7665,7 @@ def main() -> int:
     except KeyboardInterrupt:
         request_stop(stop, "Ctrl+C")
     try:
-        httpd.shutdown()
+        svc.httpd.shutdown()                            # (the page's listen switch may have replaced the first one)
         # a request in progress is wrapped up, not dropped: its thinking is closed and it answers, for up to
         # MANTISSA_ENGINE_WRAP_S seconds (40), so the client still gets an answer and the turn ends; past that it is cut.
         # Requests still queued are refused. Then the engine ends (and keeps its conversation).
